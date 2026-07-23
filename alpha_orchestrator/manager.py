@@ -98,6 +98,34 @@ def proposal_from_unstructured_output(value: Any) -> ResearchProposal | None:
     return None
 
 
+def build_forced_proposal_finalizer(model: Any, submit_tool: Any) -> Any:
+    """Build a one-tool agent whose next response must submit a proposal."""
+
+    from agents import Agent, ModelSettings
+
+    return Agent(
+        name="Research Proposal Finalizer",
+        instructions=(
+            "The research and catalog work is already complete in the supplied "
+            "conversation. Do not explain, ask questions, or call any research "
+            "tools. Reconstruct the complete proposal from that evidence and "
+            "call submit_research_proposal exactly once. The tool call is your "
+            "only permitted response."
+        ),
+        model=model,
+        model_settings=ModelSettings(
+            tool_choice="submit_research_proposal",
+            parallel_tool_calls=False,
+        ),
+        tools=[submit_tool],
+        output_type=None,
+        tool_use_behavior={
+            "stop_at_tool_names": ["submit_research_proposal"]
+        },
+        reset_tool_choice=False,
+    )
+
+
 class AlphaResearchPlanner:
     """One manager agent with narrow, read-only research and catalog tools."""
 
@@ -407,10 +435,14 @@ review.
                     ),
                 }
             )
+            finalizer = build_forced_proposal_finalizer(
+                agent.model,
+                submit_research_proposal,
+            )
             finalization_result = Runner.run_sync(
-                agent,
+                finalizer,
                 input=finalization_input,
-                max_turns=4,
+                max_turns=2,
                 run_config=RunConfig(
                     tracing_disabled=not provider.tracing_enabled,
                 ),

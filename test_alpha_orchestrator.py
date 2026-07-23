@@ -21,6 +21,7 @@ from alpha_orchestrator.fastexpr import (
 )
 from alpha_orchestrator.manager import (
     AlphaResearchOrchestrator,
+    build_forced_proposal_finalizer,
     load_post_action_review,
     proposal_from_unstructured_output,
 )
@@ -357,6 +358,31 @@ class AlphaOrchestratorTests(unittest.TestCase):
                 "Research is complete, but no proposal was submitted."
             )
         )
+
+    def test_finalizer_forces_the_only_proposal_submission_tool(self):
+        from agents import function_tool
+
+        @function_tool
+        def submit_research_proposal(proposal: ResearchProposal) -> str:
+            """Submit a completed proposal."""
+
+            return proposal.hypothesis.title
+
+        finalizer = build_forced_proposal_finalizer(
+            "provider-model",
+            submit_research_proposal,
+        )
+
+        self.assertEqual(
+            finalizer.model_settings.tool_choice,
+            "submit_research_proposal",
+        )
+        self.assertFalse(finalizer.model_settings.parallel_tool_calls)
+        self.assertEqual(
+            [tool.name for tool in finalizer.tools],
+            ["submit_research_proposal"],
+        )
+        self.assertFalse(finalizer.reset_tool_choice)
 
     def test_settings_alternative_changes_one_factor_and_reuses_expression(self):
         baseline = BrainConfig()
