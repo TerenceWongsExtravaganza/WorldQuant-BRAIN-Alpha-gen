@@ -1,11 +1,27 @@
 {
   "entries": {
+    "analyst_consensus|EQUITY|USA|TOP3000|1": "analyst/standardized-analyst-consensus-forecasts--analyst-consensus/equity__usa__top3000__delay-1.md",
+    "analyst_earnings_ibes|EQUITY|USA|TOP3000|1": "model/global-analyst-earnings-forecasts--analyst-earnings-ibes/equity__usa__top3000__delay-1.md",
     "analyst_factor_signals|EQUITY|USA|TOP3000|1": "analyst/global-analyst-factor-signals--analyst-factor-signals/equity__usa__top3000__delay-1.md",
     "analyst_revision_horizons|EQUITY|USA|TOP3000|1": "model/multi-horizon-analyst-revision-signals--analyst-revision-horizons/equity__usa__top3000__delay-1.md",
+    "behavioral_signals|EQUITY|USA|TOP3000|1": "model/behavioral-finance-signal-factors--behavioral-signals/equity__usa__top3000__delay-1.md",
+    "earningscall_embed|EQUITY|USA|TOP3000|1": "other/earnings-call-text-embedding-analytics--earningscall-embed/equity__usa__top3000__delay-1.md",
+    "event_stock_model|EQUITY|USA|TOP3000|1": "model/corporate-event-driven-stock-model--event-stock-model/equity__usa__top3000__delay-1.md",
+    "finnews_nlp_scores|EQUITY|USA|TOP3000|1": "other/transformer-based-financial-news-scores--finnews-nlp-scores/equity__usa__top3000__delay-1.md",
+    "insider_agg_matrix|EQUITY|USA|TOP3000|1": "insiders/smart-insider-transaction-aggregates--insider-agg-matrix/equity__usa__top3000__delay-1.md",
     "model30|EQUITY|USA|TOP3000|1": "model/eps-estimate-model--model30/equity__usa__top3000__delay-1.md",
     "news18|EQUITY|USA|TOP3000|1": "news/ravenpack-news-data--news18/equity__usa__top3000__delay-1.md",
+    "news_sentiment_nlp|EQUITY|USA|TOP3000|1": "other/news-sentiment-signal-features--news-sentiment-nlp/equity__usa__top3000__delay-1.md",
+    "nlp_news_scores|EQUITY|USA|TOP3000|1": "other/transformer-based-news-sentiment-analytics--nlp-news-scores/equity__usa__top3000__delay-1.md",
     "other685|EQUITY|USA|TOP3000|1": "other/enhanced-financial-indicators--other685/equity__usa__top3000__delay-1.md",
-    "predictive_starmine|EQUITY|USA|TOP3000|1": "model/predictive-analyst-company-signal-set--predictive-starmine/equity__usa__top3000__delay-1.md"
+    "predictive_starmine|EQUITY|USA|TOP3000|1": "model/predictive-analyst-company-signal-set--predictive-starmine/equity__usa__top3000__delay-1.md",
+    "pv149|EQUITY|USA|TOP3000|1": "price-volume/holidays-and-trading-hours-calendar--pv149/equity__usa__top3000__delay-1.md",
+    "pv47|EQUITY|USA|TOP3000|1": "price-volume/specific-return-dataset--pv47/equity__usa__top3000__delay-1.md",
+    "sentiment23|EQUITY|USA|TOP3000|1": "sentiment/textual-sentiment-analysis-data--sentiment23/equity__usa__top3000__delay-1.md",
+    "short_interest_pred|EQUITY|USA|TOP3000|1": "short-interest/short-interest-forecast-signals--short-interest-pred/equity__usa__top3000__delay-1.md",
+    "sustainable_profit|EQUITY|USA|TOP3000|1": "other/sustainable-profitability-factor-library--sustainable-profit/equity__usa__top3000__delay-1.md",
+    "us_equity_news|EQUITY|USA|TOP3000|1": "other/us-equity-quantitative-news-sentiment--us-equity-news/equity__usa__top3000__delay-1.md",
+    "us_short_sale|EQUITY|USA|TOP3000|1": "short-interest/us-equity-short-sale-volume--us-short-sale/equity__usa__top3000__delay-1.md"
   },
   "version": 1
 }

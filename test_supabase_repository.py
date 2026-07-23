@@ -8,12 +8,14 @@ from alpha_orchestrator.models import (
     CompiledCandidate,
     ExpressionNode,
     NotificationCheckpoint,
+    ResearchCampaign,
     HypothesisSpec,
     SettingsRecommendation,
     SimulationOutcome,
     settings_fingerprint,
 )
 from alpha_orchestrator.repository import (
+    CampaignSchemaMissingError,
     GzipOutcomeArchiver,
     RawArchiveReference,
     SupabaseRepository,
@@ -140,6 +142,57 @@ class _Client:
 
 
 class SupabaseRepositoryTests(unittest.TestCase):
+    def test_missing_campaign_table_has_actionable_migration_error(self):
+        class _MissingTable:
+            def insert(self, payload):
+                return self
+
+            def execute(self):
+                error = RuntimeError(
+                    "Could not find the table "
+                    "'public.research_campaigns' in the schema cache"
+                )
+                error.code = "PGRST205"
+                raise error
+
+        repository = SupabaseRepository.__new__(SupabaseRepository)
+        repository.client = SimpleNamespace(
+            table=lambda name: _MissingTable()
+        )
+
+        with self.assertRaisesRegex(
+            CampaignSchemaMissingError,
+            "supabase_campaigns.sql",
+        ):
+            repository.create_campaign(
+                ResearchCampaign(
+                    idea="Discover and improve a root hypothesis"
+                )
+            )
+
+    def test_campaign_create_and_update_are_persisted(self):
+        repository = SupabaseRepository.__new__(SupabaseRepository)
+        repository.client = _Client()
+        campaign = ResearchCampaign(
+            idea="Iteratively test news sentiment implementations"
+        )
+
+        repository.create_campaign(campaign)
+        campaign.rounds_completed = 1
+        repository.update_campaign(campaign)
+
+        inserts = dict(repository.client.inserts)
+        self.assertEqual(
+            inserts["research_campaigns"]["id"],
+            campaign.id,
+        )
+        updates = [
+            payload
+            for table, payload in repository.client.updates
+            if table == "research_campaigns"
+        ]
+        self.assertEqual(updates[-1]["rounds_completed"], 1)
+
     def test_research_memory_embeddings_are_backfilled(self):
         class _Embeddings:
             model = "gte-small"
@@ -192,6 +245,27 @@ class SupabaseRepositoryTests(unittest.TestCase):
             ["application/gzip"],
         )
         self.assertEqual(restored, outcome)
+
+    def test_raw_outcome_replaces_non_finite_values_with_null(self):
+        client = _Client()
+        archiver = GzipOutcomeArchiver(client=client)
+        outcome = SimulationOutcome(
+            candidate_id="candidate-nan",
+            expression_hash="hash",
+            fastexpr="rank(close)",
+            alpha_id="alpha-nan",
+            success=True,
+            metrics={
+                "sharpe": float("nan"),
+                "fitness": float("inf"),
+            },
+        )
+
+        reference = archiver.archive("run-nan", outcome)
+        restored = archiver.restore(reference)
+
+        self.assertIsNone(restored.metrics["sharpe"])
+        self.assertIsNone(restored.metrics["fitness"])
 
     def test_hypothesis_writes_taxonomy_and_research_memory(self):
         class _Embeddings:
@@ -278,6 +352,7 @@ class SupabaseRepositoryTests(unittest.TestCase):
                 "returns": 0.12,
                 "drawdown": 0.04,
                 "margin": 0.001,
+                "optional_metric": float("nan"),
             },
             tests=[
                 {
@@ -289,7 +364,12 @@ class SupabaseRepositoryTests(unittest.TestCase):
             ],
             raw_result={
                 "yearly_stats": [
-                    {"year": "2025", "stage": "TEST", "sharpe": 1.5}
+                    {
+                        "year": "2025",
+                        "stage": "TEST",
+                        "sharpe": 1.5,
+                        "optional_metric": float("inf"),
+                    }
                 ]
             },
         )
@@ -301,6 +381,9 @@ class SupabaseRepositoryTests(unittest.TestCase):
 
         inserts = dict(repository.client.inserts)
         self.assertEqual(inserts["simulations"]["sharpe"], 1.5)
+        self.assertIsNone(
+            inserts["simulations"]["metrics"]["optional_metric"]
+        )
         self.assertEqual(inserts["simulations"]["tests"], [])
         self.assertEqual(inserts["simulations"]["raw_result"], {})
         self.assertEqual(
@@ -315,7 +398,11 @@ class SupabaseRepositoryTests(unittest.TestCase):
         )
         self.assertEqual(
             inserts["simulation_yearly_stats"][0]["metrics"],
-            {"stage": "TEST", "sharpe": 1.5},
+            {
+                "stage": "TEST",
+                "sharpe": 1.5,
+                "optional_metric": None,
+            },
         )
 
     def test_candidate_writes_normalized_setting_dimensions(self):
@@ -335,6 +422,12 @@ class SupabaseRepositoryTests(unittest.TestCase):
             settings_role="alternative",
             settings_rationale=(
                 "Changes only neutralization relative to the declared baseline."
+            ),
+            parent_candidate_id="d1bb9fb6-03fd-437a-8322-ae136ee780d2",
+            iteration_number=2,
+            variation_type="refine_promising",
+            variation_rationale=(
+                "Retain the signal and isolate the neutralization change."
             ),
         )
         compiled = CompiledCandidate(
@@ -358,6 +451,12 @@ class SupabaseRepositoryTests(unittest.TestCase):
         self.assertEqual(payload["decay"], 5)
         self.assertEqual(payload["truncation"], 0.05)
         self.assertEqual(payload["settings_role"], "alternative")
+        self.assertEqual(payload["iteration_number"], 2)
+        self.assertEqual(payload["variation_type"], "refine_promising")
+        self.assertEqual(
+            payload["parent_candidate_id"],
+            "d1bb9fb6-03fd-437a-8322-ae136ee780d2",
+        )
         self.assertEqual(
             payload["settings_fingerprint"],
             settings_fingerprint(settings),

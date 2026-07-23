@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import json
 import logging
+import math
 import os
 import tempfile
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from pydantic import BaseModel
 
 from .models import (
     BrainConfig,
+    ResearchCampaign,
     CompiledCandidate,
     EvaluationDecision,
     GenerationCounters,
@@ -41,17 +43,47 @@ from .research_memory import (
 logger = logging.getLogger(__name__)
 RAW_ARCHIVE_BUCKET = "research-raw-results"
 RAW_ARCHIVE_MAX_BYTES = 10 * 1024 * 1024
+CAMPAIGN_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1] / "supabase_campaigns.sql"
+)
+
+
+class CampaignSchemaMissingError(RuntimeError):
+    """Raised when Supabase has not received the campaign migration."""
+
+
+def _raise_campaign_schema_error(exc: Exception) -> None:
+    """Translate PostgREST's missing-table response into a useful remedy."""
+
+    code = getattr(exc, "code", None)
+    message = str(exc)
+    if code is None and getattr(exc, "args", None):
+        first = exc.args[0]
+        if isinstance(first, dict):
+            code = first.get("code")
+            message = str(first.get("message") or message)
+    if code == "PGRST205" and "research_campaigns" in message:
+        raise CampaignSchemaMissingError(
+            "Supabase campaign schema is not installed. Run the complete "
+            f"{CAMPAIGN_MIGRATION_PATH} file in the Supabase SQL Editor, "
+            "then retry the campaign."
+        ) from exc
+    raise exc
 
 
 def _serialize(value: Any) -> Any:
     if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
+        return _serialize(value.model_dump(mode="json"))
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, dict):
         return {str(key): _serialize(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_serialize(item) for item in value]
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if type(value).__module__.startswith("numpy") and hasattr(value, "item"):
+        return _serialize(value.item())
     return value
 
 
@@ -154,9 +186,10 @@ class GzipOutcomeArchiver:
     @staticmethod
     def _encoded(outcome: SimulationOutcome) -> tuple[bytes, bytes, str]:
         raw = json.dumps(
-            outcome.model_dump(mode="json"),
+            _serialize(outcome),
             sort_keys=True,
             separators=(",", ":"),
+            allow_nan=False,
         ).encode("utf-8")
         compressed = gzip.compress(raw, compresslevel=9, mtime=0)
         return raw, compressed, hashlib.sha256(raw).hexdigest()
@@ -265,6 +298,8 @@ class GzipOutcomeArchiver:
 
 
 class ResearchRepository(Protocol):
+    def create_campaign(self, campaign: ResearchCampaign) -> None: ...
+    def update_campaign(self, campaign: ResearchCampaign) -> None: ...
     def create_run(self, run: ResearchRun) -> None: ...
     def update_run(self, run_id: str, status: RunStatus, **values: Any) -> None: ...
     def save_hypothesis(
@@ -337,7 +372,9 @@ class JsonlRepository:
             "payload": _serialize(payload),
         }
         with self.path.open("a", encoding="utf-8") as file:
-            file.write(json.dumps(record, sort_keys=True) + "\n")
+            file.write(
+                json.dumps(record, sort_keys=True, allow_nan=False) + "\n"
+            )
 
     def _records(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -362,6 +399,12 @@ class JsonlRepository:
 
     def create_run(self, run: ResearchRun) -> None:
         self._write("run.created", run.id, run)
+
+    def create_campaign(self, campaign: ResearchCampaign) -> None:
+        self._write("campaign.created", campaign.id, campaign)
+
+    def update_campaign(self, campaign: ResearchCampaign) -> None:
+        self._write("campaign.updated", campaign.id, campaign)
 
     def update_run(self, run_id: str, status: RunStatus, **values: Any) -> None:
         self._write("run.updated", run_id, {"status": status.value, **values})
@@ -553,6 +596,28 @@ class SupabaseRepository:
         payload = run.model_dump(mode="json")
         self.client.table("research_runs").insert(payload).execute()
 
+    def create_campaign(self, campaign: ResearchCampaign) -> None:
+        try:
+            self.client.table("research_campaigns").insert(
+                campaign.model_dump(mode="json")
+            ).execute()
+        except Exception as exc:
+            _raise_campaign_schema_error(exc)
+
+    def update_campaign(self, campaign: ResearchCampaign) -> None:
+        payload = campaign.model_dump(
+            mode="json",
+            exclude={"id", "created_at"},
+        )
+        payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+        try:
+            self.client.table("research_campaigns").update(payload).eq(
+                "id",
+                campaign.id,
+            ).execute()
+        except Exception as exc:
+            _raise_campaign_schema_error(exc)
+
     def update_run(self, run_id: str, status: RunStatus, **values: Any) -> None:
         payload = {
             "status": status.value,
@@ -656,6 +721,10 @@ class SupabaseRepository:
                 "settings_fingerprint": settings_fingerprint(settings),
                 "settings_role": candidate.candidate.settings_role,
                 "settings_rationale": candidate.candidate.settings_rationale,
+                "parent_candidate_id": candidate.candidate.parent_candidate_id,
+                "iteration_number": candidate.candidate.iteration_number,
+                "variation_type": candidate.candidate.variation_type,
+                "variation_rationale": candidate.candidate.variation_rationale,
                 "instrument_type": settings.instrument_type,
                 "region": settings.region,
                 "universe": settings.universe,
@@ -675,7 +744,7 @@ class SupabaseRepository:
         ).execute()
 
     def save_simulation(self, run_id: str, outcome: SimulationOutcome) -> None:
-        metrics = outcome.metrics
+        metrics = _serialize(outcome.metrics)
         archiver = getattr(self, "raw_archiver", None)
         if archiver is None:
             raise RuntimeError(
@@ -757,9 +826,9 @@ class SupabaseRepository:
                 "accepted": decision.accepted,
                 "status": decision.status.value,
                 "reasons": decision.reasons,
-                "metrics": decision.metrics,
+                "metrics": _serialize(decision.metrics),
                 "evaluator_version": decision.evaluator_version,
-                "thresholds": decision.thresholds,
+                "thresholds": _serialize(decision.thresholds),
             }
         ).execute()
 

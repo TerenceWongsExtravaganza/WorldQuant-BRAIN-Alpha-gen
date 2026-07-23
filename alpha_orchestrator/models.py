@@ -25,6 +25,15 @@ class RunStatus(str, Enum):
     FAILED = "FAILED"
 
 
+class CampaignStatus(str, Enum):
+    ACTIVE = "ACTIVE"
+    ACCEPTED = "ACCEPTED"
+    STALLED = "STALLED"
+    BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
 class AssetClass(str, Enum):
     EQUITIES = "equities"
 
@@ -250,6 +259,21 @@ class AlphaCandidate(BaseModel):
     settings: BrainConfig = Field(default_factory=BrainConfig)
     settings_role: Literal["baseline", "alternative"]
     settings_rationale: str = Field(min_length=20, max_length=1000)
+    parent_candidate_id: Optional[str] = None
+    iteration_number: int = Field(default=1, ge=1)
+    variation_type: Literal[
+        "baseline",
+        "refine_promising",
+        "replace_failed_proxy",
+        "alternative_implementation",
+        "confirm_robustness",
+        "sign_flip",
+    ] = "baseline"
+    variation_rationale: str = Field(
+        default="Initial implementation of the hypothesis.",
+        min_length=10,
+        max_length=1000,
+    )
     field_ids: list[str] = Field(default_factory=list)
     operator_names: list[str] = Field(default_factory=list)
 
@@ -257,6 +281,16 @@ class AlphaCandidate(BaseModel):
     @classmethod
     def normalize_id(cls, value: Any) -> str:
         return canonical_uuid(value)
+
+    @field_validator("parent_candidate_id", mode="before")
+    @classmethod
+    def normalize_parent_id(cls, value: Any) -> Optional[str]:
+        if value is None or value == "":
+            return None
+        try:
+            return str(UUID(str(value)))
+        except (TypeError, ValueError, AttributeError):
+            return None
 
 
 class ResearchProposal(BaseModel):
@@ -399,6 +433,15 @@ class SimulationPolicy(BaseModel):
     max_expression_nodes: int = Field(default=40, ge=1, le=200)
 
 
+class CampaignPolicy(BaseModel):
+    batch_size: int = Field(default=8, ge=1, le=50)
+    max_rounds: int = Field(default=5, ge=1, le=20)
+    max_total_simulations: int = Field(default=40, ge=1, le=500)
+    stop_after_stalled_rounds: int = Field(default=2, ge=1, le=10)
+    confirmation_rounds: int = Field(default=1, ge=0, le=5)
+    minimum_score_improvement: float = Field(default=0.05, ge=0)
+
+
 class EvaluationThresholds(BaseModel):
     min_sharpe: float = 1.25
     min_fitness: float = 1.0
@@ -460,6 +503,8 @@ class ResearchRun(BaseModel):
     status: RunStatus = RunStatus.PROPOSED
     model: Optional[str] = None
     hypothesis_id: Optional[str] = None
+    campaign_id: Optional[str] = None
+    iteration_number: int = Field(default=1, ge=1)
     error: Optional[str] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -472,3 +517,32 @@ class ResearchReport(BaseModel):
     compile_errors: dict[str, str] = Field(default_factory=dict)
     simulations: list[SimulationOutcome] = Field(default_factory=list)
     evaluations: list[EvaluationDecision] = Field(default_factory=list)
+
+
+class ResearchCampaign(BaseModel):
+    model_config = ConfigDict(use_enum_values=True)
+
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    idea: str = Field(min_length=3)
+    status: CampaignStatus = CampaignStatus.ACTIVE
+    root_hypothesis_id: Optional[str] = None
+    model: Optional[str] = None
+    batch_size: int = Field(default=8, ge=1, le=50)
+    max_rounds: int = Field(default=5, ge=1, le=20)
+    max_total_simulations: int = Field(default=40, ge=1, le=500)
+    stop_after_stalled_rounds: int = Field(default=2, ge=1, le=10)
+    confirmation_rounds: int = Field(default=1, ge=0, le=5)
+    rounds_completed: int = Field(default=0, ge=0)
+    simulations_used: int = Field(default=0, ge=0)
+    stalled_rounds: int = Field(default=0, ge=0)
+    best_candidate_id: Optional[str] = None
+    best_score: Optional[float] = None
+    stop_reason: Optional[str] = None
+    error: Optional[str] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class CampaignReport(BaseModel):
+    campaign: ResearchCampaign
+    rounds: list[ResearchReport] = Field(default_factory=list)

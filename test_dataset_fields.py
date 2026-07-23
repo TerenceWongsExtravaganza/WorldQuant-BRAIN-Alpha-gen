@@ -6,8 +6,10 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock
+from unittest.mock import patch
 
 import pandas as pd
+import ace_lib as ace
 
 from dataset_fields import (
     find_cached_dataset_fields,
@@ -138,6 +140,53 @@ class DatasetFieldsTests(unittest.TestCase):
                 path,
             )
             fake_ace.get_datafields.assert_called_once()
+
+    @patch("ace_lib.time.sleep")
+    def test_datafields_retries_empty_json_response(self, sleep):
+        invalid = Mock()
+        invalid.status_code = 200
+        invalid.headers = {"content-type": "text/html"}
+        invalid.text = ""
+        invalid.json.side_effect = ValueError("empty response")
+
+        valid = Mock()
+        valid.status_code = 200
+        valid.headers = {"content-type": "application/json"}
+        valid.text = '{"count": 1, "results": [{"id": "field_1"}]}'
+        valid.json.return_value = {
+            "count": 1,
+            "results": [{"id": "field_1"}],
+        }
+        session = Mock()
+        session.get.side_effect = [invalid, valid]
+
+        fields = ace.get_datafields(session, dataset_id="pv47")
+
+        self.assertEqual(fields["id"].tolist(), ["field_1"])
+        self.assertEqual(session.get.call_count, 2)
+        sleep.assert_called_once_with(1.0)
+
+    @patch("ace_lib.time.sleep")
+    def test_datafields_reports_non_json_response_details(self, sleep):
+        invalid_responses = []
+        for _ in range(3):
+            response = Mock()
+            response.status_code = 200
+            response.headers = {"content-type": "text/html"}
+            response.text = "<html>temporary gateway response</html>"
+            response.json.side_effect = ValueError("not JSON")
+            invalid_responses.append(response)
+        session = Mock()
+        session.get.side_effect = invalid_responses
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "dataset=pv47.*status=200.*content_type=text/html",
+        ):
+            ace.get_datafields(session, dataset_id="pv47")
+
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
 
 
 if __name__ == "__main__":

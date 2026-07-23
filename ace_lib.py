@@ -9,7 +9,7 @@ import time
 from functools import partial
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import Callable, Literal, Optional, Union
 from urllib.parse import urljoin
 
 import pandas as pd
@@ -1167,6 +1167,8 @@ def simulate_alpha_list(
     alpha_list: list,
     limit_of_concurrent_simulations: int = 3,
     simulation_config: dict = DEFAULT_CONFIG,
+    progress_callback: Callable[[str, int, int], None] | None = None,
+    show_progress: bool = True,
 ) -> list:
     """
     Simulate a list of alphas concurrently.
@@ -1190,10 +1192,21 @@ def simulate_alpha_list(
     result_list = []
 
     with ThreadPool(limit_of_concurrent_simulations) as pool:
-        with tqdm.tqdm(total=len(alpha_list)) as pbar:
+        with tqdm.tqdm(
+            total=len(alpha_list),
+            disable=not show_progress,
+        ) as pbar:
+            simulations_completed = 0
             for result in pool.imap_unordered(partial(simulate_single_alpha, s), alpha_list):
                 result_list.append(result)
                 pbar.update()
+                simulations_completed += 1
+                if progress_callback:
+                    progress_callback(
+                        "simulation",
+                        simulations_completed,
+                        len(alpha_list),
+                    )
 
     stats_list_result = []
 
@@ -1201,8 +1214,16 @@ def simulate_alpha_list(
         return get_specified_alpha_stats(s, x["alpha_id"], x["simulate_data"], **simulation_config)
 
     with ThreadPool(3) as pool:
-        for result in pool.map(func, result_list):
+        statistics_completed = 0
+        for result in pool.imap_unordered(func, result_list):
             stats_list_result.append(result)
+            statistics_completed += 1
+            if progress_callback:
+                progress_callback(
+                    "statistics",
+                    statistics_completed,
+                    len(result_list),
+                )
 
     return _delete_duplicates_from_result(stats_list_result)
 
@@ -1213,6 +1234,8 @@ def simulate_alpha_list_multi(
     limit_of_concurrent_simulations: int = 3,
     limit_of_multi_simulations: int = 10,
     simulation_config: dict = DEFAULT_CONFIG,
+    progress_callback: Callable[[str, int, int], None] | None = None,
+    show_progress: bool = True,
 ) -> list:
     """
     Simulate a list of alphas using multi-simulation when possible.
@@ -1243,6 +1266,8 @@ def simulate_alpha_list_multi(
             alpha_list,
             limit_of_concurrent_simulations=3,
             simulation_config=simulation_config,
+            progress_callback=progress_callback,
+            show_progress=show_progress,
         )
 
     tasks = [
@@ -1251,10 +1276,18 @@ def simulate_alpha_list_multi(
     result_list = []
 
     with ThreadPool(limit_of_concurrent_simulations) as pool:
-        with tqdm.tqdm(total=len(tasks)) as pbar:
+        with tqdm.tqdm(total=len(tasks), disable=not show_progress) as pbar:
+            simulations_completed = 0
             for result in pool.imap_unordered(partial(simulate_multi_alpha, s), tasks):
                 result_list.append(result)
                 pbar.update()
+                simulations_completed += len(result)
+                if progress_callback:
+                    progress_callback(
+                        "simulation",
+                        min(simulations_completed, len(alpha_list)),
+                        len(alpha_list),
+                    )
     result_list_flat = [item for sublist in result_list for item in sublist]
 
     stats_list_result = []
@@ -1263,8 +1296,16 @@ def simulate_alpha_list_multi(
         return get_specified_alpha_stats(s, x["alpha_id"], x["simulate_data"], **simulation_config)
 
     with ThreadPool(3) as pool:
-        for result in pool.map(func, result_list_flat):
+        statistics_completed = 0
+        for result in pool.imap_unordered(func, result_list_flat):
             stats_list_result.append(result)
+            statistics_completed += 1
+            if progress_callback:
+                progress_callback(
+                    "statistics",
+                    statistics_completed,
+                    len(result_list_flat),
+                )
 
     return _delete_duplicates_from_result(stats_list_result)
 
@@ -1560,14 +1601,72 @@ def get_datafields(
     datafields: list[dict] = []
     offset = 0
     while True:
-        result = s.get(
-            brain_api_url + "/data-fields",
-            params={**params, "offset": offset},
-        )
-        logger.debug("Get datafields, status_code:%s, offset:%s", result.status_code, offset)
-        result.raise_for_status()
-        _check_rate_limit(result)
-        payload = result.json()
+        request_params = {**params, "offset": offset}
+        payload = None
+        result = None
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            result = s.get(
+                brain_api_url + "/data-fields",
+                params=request_params,
+            )
+            logger.debug(
+                "Get datafields, status_code:%s, offset:%s, attempt:%s",
+                result.status_code,
+                offset,
+                attempt,
+            )
+            result.raise_for_status()
+            _check_rate_limit(result)
+            try:
+                candidate_payload = result.json()
+            except ValueError:
+                candidate_payload = None
+            if isinstance(candidate_payload, dict):
+                payload = candidate_payload
+                break
+
+            content_type = result.headers.get("content-type", "unknown")
+            body_preview = " ".join((result.text or "").split())[:200]
+            if attempt < max_attempts:
+                retry_after = result.headers.get("Retry-After")
+                try:
+                    retry_delay = (
+                        float(retry_after)
+                        if retry_after is not None
+                        else float(attempt)
+                    )
+                except (TypeError, ValueError):
+                    retry_delay = float(attempt)
+                logger.warning(
+                    "BRAIN data-fields returned non-JSON content; retrying "
+                    "dataset=%s offset=%s attempt=%s/%s status=%s "
+                    "content_type=%s body=%r",
+                    dataset_id or "ALL",
+                    offset,
+                    attempt,
+                    max_attempts,
+                    result.status_code,
+                    content_type,
+                    body_preview or "<empty>",
+                )
+                time.sleep(max(0.0, min(retry_delay, 30.0)))
+                continue
+
+            raise RuntimeError(
+                "BRAIN data-fields returned an empty or non-JSON response "
+                f"after {max_attempts} attempts "
+                f"(dataset={dataset_id or 'ALL'}, offset={offset}, "
+                f"status={result.status_code}, content_type={content_type}, "
+                f"body={body_preview or '<empty>'!r}). "
+                "Retry the research run; if this persists, refresh the BRAIN "
+                "session and check API availability."
+            )
+
+        if payload is None:
+            raise RuntimeError(
+                "BRAIN data-fields response could not be decoded"
+            )
         page = payload.get("results", [])
         if not isinstance(page, list):
             raise ValueError("BRAIN data-fields response contains invalid results")

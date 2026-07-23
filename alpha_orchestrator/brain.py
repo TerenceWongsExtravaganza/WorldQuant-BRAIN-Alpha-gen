@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import pandas as pd
 
@@ -54,9 +54,9 @@ class SimulationBudget:
 
 def _json_safe(value: Any) -> Any:
     if isinstance(value, pd.DataFrame):
-        return value.where(pd.notna(value), None).to_dict(orient="records")
+        return _json_safe(value.to_dict(orient="records"))
     if isinstance(value, pd.Series):
-        return value.where(pd.notna(value), None).to_dict()
+        return _json_safe(value.to_dict())
     if isinstance(value, dict):
         return {str(key): _json_safe(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -66,6 +66,10 @@ def _json_safe(value: Any) -> Any:
             return None
     except (TypeError, ValueError):
         pass
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if type(value).__module__.startswith("numpy") and hasattr(value, "item"):
+        return _json_safe(value.item())
     return value
 
 
@@ -102,6 +106,7 @@ class BrainExecutor:
         *,
         include_correlations: bool = True,
         include_yearly_stats: bool = True,
+        progress_callback: Callable[[str, int, int], None] | None = None,
     ) -> list[SimulationOutcome]:
         import ace_lib as ace
 
@@ -142,6 +147,8 @@ class BrainExecutor:
                 "check_self_corr": include_correlations,
                 "check_prod_corr": include_correlations,
             },
+            progress_callback=progress_callback,
+            show_progress=progress_callback is None,
         )
 
         outcomes: list[SimulationOutcome] = []

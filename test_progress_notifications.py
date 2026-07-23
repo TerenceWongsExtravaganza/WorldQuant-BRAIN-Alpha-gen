@@ -1,7 +1,9 @@
+import io
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from alpha_orchestrator.models import (
     GenerationCounters,
@@ -9,6 +11,8 @@ from alpha_orchestrator.models import (
     SimulationOutcome,
 )
 from alpha_orchestrator.progress import (
+    LiveProgressPolicy,
+    LiveResearchProgressReporter,
     ProgressNotificationPolicy,
     ResearchProgressNotifier,
 )
@@ -46,6 +50,100 @@ class _Bot:
 
 
 class ProgressNotificationTests(unittest.TestCase):
+    def test_multi_simulation_reports_execution_and_statistics_progress(self):
+        import ace_lib
+
+        payloads = [
+            {
+                "type": "REGULAR",
+                "settings": {},
+                "regular": f"rank(field_{index})",
+            }
+            for index in range(3)
+        ]
+        updates = []
+
+        def simulate_batch(session, batch):
+            return [
+                {
+                    "alpha_id": f"alpha-{item['regular']}",
+                    "simulate_data": item,
+                }
+                for item in batch
+            ]
+
+        def get_stats(session, alpha_id, simulate_data, **config):
+            return {
+                "alpha_id": alpha_id,
+                "simulate_data": simulate_data,
+            }
+
+        with patch(
+            "ace_lib.simulate_multi_alpha",
+            side_effect=simulate_batch,
+        ), patch(
+            "ace_lib.get_specified_alpha_stats",
+            side_effect=get_stats,
+        ):
+            results = ace_lib.simulate_alpha_list_multi(
+                object(),
+                payloads,
+                limit_of_concurrent_simulations=2,
+                limit_of_multi_simulations=2,
+                progress_callback=lambda stage, completed, total: updates.append(
+                    (stage, completed, total)
+                ),
+                show_progress=False,
+            )
+
+        self.assertEqual(len(results), 3)
+        self.assertIn(("simulation", 3, 3), updates)
+        self.assertIn(("statistics", 3, 3), updates)
+
+    def test_live_progress_heartbeats_every_thirty_minutes(self):
+        now = [datetime(2026, 7, 23, 10, tzinfo=timezone.utc)]
+        bot = _Bot()
+        stream = io.StringIO()
+        reporter = LiveResearchProgressReporter(
+            policy=LiveProgressPolicy(
+                telegram_enabled=True,
+                terminal_enabled=True,
+                interval_seconds=1800,
+            ),
+            bot_factory=lambda: bot,
+            clock=lambda: now[0],
+            stream=stream,
+            terminal_interactive=True,
+            start_background=False,
+        )
+
+        reporter.start(
+            "News sentiment reversal",
+            run_id="run-1",
+        )
+        self.assertEqual(len(bot.messages), 1)
+
+        now[0] += timedelta(minutes=29)
+        self.assertFalse(reporter.heartbeat_once())
+        self.assertEqual(len(bot.messages), 1)
+
+        reporter.update(
+            phase="simulating",
+            detail="Running BRAIN simulations",
+            simulations_total=8,
+            simulations_completed=4,
+        )
+        now[0] += timedelta(minutes=1)
+        self.assertTrue(reporter.heartbeat_once())
+        self.assertEqual(len(bot.messages), 2)
+        self.assertIn("Simulations: 4 / 8", bot.messages[-1])
+        self.assertIn("4/8", stream.getvalue())
+
+        reporter.complete("Research workflow completed")
+        self.assertEqual(len(bot.messages), 3)
+        self.assertFalse(reporter.active)
+        self.assertIn("Phase: Completed", bot.messages[-1])
+
     def test_jsonl_counter_is_durable_and_idempotent(self):
         outcome = SimulationOutcome(
             candidate_id="candidate-1",

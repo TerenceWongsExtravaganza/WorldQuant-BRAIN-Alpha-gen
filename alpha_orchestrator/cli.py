@@ -10,7 +10,13 @@ from .catalog import CatalogService
 from .env import load_dotenv
 from .llm import agent_api_key_available
 from .manager import AlphaResearchOrchestrator
-from .models import BrainConfig, ResearchProposal, SimulationPolicy
+from .models import (
+    BrainConfig,
+    CampaignPolicy,
+    CampaignReport,
+    ResearchProposal,
+    SimulationPolicy,
+)
 from .progress import ResearchProgressNotifier
 from .repository import repository_from_env
 
@@ -94,6 +100,24 @@ def _build_parser() -> argparse.ArgumentParser:
     discover_parser.add_argument("--output", type=Path)
     _add_config_arguments(discover_parser)
 
+    campaign_parser = subparsers.add_parser(
+        "campaign",
+        help=(
+            "iteratively improve controlled implementations of one hypothesis"
+        ),
+    )
+    campaign_parser.add_argument("idea")
+    _add_campaign_arguments(campaign_parser)
+
+    campaign_discover_parser = subparsers.add_parser(
+        "campaign-discover",
+        help=(
+            "discover a hypothesis, then iteratively improve its controlled "
+            "implementations"
+        ),
+    )
+    _add_campaign_arguments(campaign_discover_parser)
+
     execute_parser = subparsers.add_parser(
         "execute",
         help="validate and optionally simulate a saved ResearchProposal JSON",
@@ -176,6 +200,37 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _add_campaign_arguments(campaign_parser: argparse.ArgumentParser) -> None:
+    campaign_parser.add_argument("--simulate", action="store_true")
+    campaign_parser.add_argument("--offline", action="store_true")
+    campaign_parser.add_argument("--model")
+    campaign_parser.add_argument("--batch-size", type=int, default=8)
+    campaign_parser.add_argument("--max-rounds", type=int, default=5)
+    campaign_parser.add_argument(
+        "--max-total-simulations",
+        type=int,
+        default=40,
+    )
+    campaign_parser.add_argument(
+        "--stop-after-stalled-rounds",
+        type=int,
+        default=2,
+    )
+    campaign_parser.add_argument(
+        "--confirmation-rounds",
+        type=int,
+        default=1,
+    )
+    campaign_parser.add_argument(
+        "--minimum-score-improvement",
+        type=float,
+        default=0.05,
+    )
+    campaign_parser.add_argument("--fields-root", type=Path)
+    campaign_parser.add_argument("--output", type=Path)
+    _add_config_arguments(campaign_parser)
+
+
 def _session(offline: bool):
     if offline:
         return None
@@ -186,6 +241,22 @@ def _session(offline: bool):
 
 def _write_report(report, output: Path | None) -> Path:
     path = output or Path("research_runs") / report.run.id / "report.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    return path
+
+
+def _write_campaign_report(
+    report: CampaignReport,
+    output: Path | None,
+) -> Path:
+    path = (
+        output
+        or Path("research_runs")
+        / "campaigns"
+        / report.campaign.id
+        / "campaign.json"
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
     return path
@@ -289,7 +360,15 @@ def main() -> int:
         return 0
 
     config = _config(args)
-    if args.command in {"research", "discover"} and not agent_api_key_available():
+    if (
+        args.command in {
+            "research",
+            "discover",
+            "campaign",
+            "campaign-discover",
+        }
+        and not agent_api_key_available()
+    ):
         print(
             "Research run failed: ALPHA_AGENT_API_KEY or OPENAI_API_KEY "
             "is required for manager-agent planning"
@@ -301,7 +380,11 @@ def main() -> int:
         repository=repository_from_env(),
         config=config,
         policy=SimulationPolicy(
-            max_candidates_per_run=getattr(args, "max_candidates", 8)
+            max_candidates_per_run=getattr(
+                args,
+                "max_candidates",
+                getattr(args, "batch_size", 8),
+            )
         ),
         model=getattr(args, "model", None),
     )
@@ -310,6 +393,45 @@ def main() -> int:
             report = orchestrator.plan_and_run(args.idea, simulate=args.simulate)
         elif args.command == "discover":
             report = orchestrator.discover_and_run(simulate=args.simulate)
+        elif args.command in {"campaign", "campaign-discover"}:
+            campaign_policy = CampaignPolicy(
+                batch_size=args.batch_size,
+                max_rounds=args.max_rounds,
+                max_total_simulations=args.max_total_simulations,
+                stop_after_stalled_rounds=args.stop_after_stalled_rounds,
+                confirmation_rounds=args.confirmation_rounds,
+                minimum_score_improvement=args.minimum_score_improvement,
+            )
+            if args.command == "campaign-discover":
+                campaign_report = orchestrator.discover_campaign(
+                    simulate=args.simulate,
+                    campaign_policy=campaign_policy,
+                )
+            else:
+                campaign_report = orchestrator.run_campaign(
+                    args.idea,
+                    simulate=args.simulate,
+                    campaign_policy=campaign_policy,
+                )
+            campaign_path = _write_campaign_report(
+                campaign_report,
+                args.output,
+            )
+            print(f"Campaign status: {campaign_report.campaign.status}")
+            print(
+                "Rounds completed: "
+                f"{campaign_report.campaign.rounds_completed}"
+            )
+            print(
+                "Simulations: "
+                f"{campaign_report.campaign.simulations_used}"
+            )
+            print(
+                "Best candidate: "
+                f"{campaign_report.campaign.best_candidate_id or 'none'}"
+            )
+            print(f"Report: {campaign_path.resolve()}")
+            return 0
         else:
             proposal = ResearchProposal.model_validate_json(
                 args.proposal.read_text(encoding="utf-8")

@@ -12,6 +12,7 @@ from alpha_orchestrator.brain import (
     DeterministicEvaluator,
     SimulationBudget,
     SimulationBudgetExceeded,
+    _json_safe,
 )
 from alpha_orchestrator.catalog import CatalogService
 from alpha_orchestrator.env import load_dotenv
@@ -21,6 +22,8 @@ from alpha_orchestrator.fastexpr import (
 )
 from alpha_orchestrator.manager import (
     AlphaResearchOrchestrator,
+    JSON_PROPOSAL_CORRECTION_REQUEST,
+    JSON_PROPOSAL_FINALIZATION_REQUEST,
     build_json_proposal_finalizer,
     constrain_planner_proposal,
     load_post_action_review,
@@ -29,9 +32,14 @@ from alpha_orchestrator.manager import (
 from alpha_orchestrator.models import (
     AlphaCandidate,
     BrainConfig,
+    CampaignPolicy,
+    CampaignStatus,
+    EvaluationDecision,
     ExpressionNode,
     HypothesisSpec,
     ResearchProposal,
+    ResearchReport,
+    ResearchRun,
     RunStatus,
     SettingsRecommendation,
     SimulationOutcome,
@@ -163,6 +171,27 @@ class AlphaOrchestratorTests(unittest.TestCase):
         with self.assertRaises(SimulationBudgetExceeded):
             budget.reserve(2)
 
+    def test_json_safe_replaces_dataframe_non_finite_values(self):
+        import pandas as pd
+
+        value = pd.DataFrame(
+            [
+                {
+                    "finite": 1.5,
+                    "missing": float("nan"),
+                    "infinite": float("inf"),
+                }
+            ]
+        )
+
+        sanitized = _json_safe(value)
+
+        self.assertEqual(
+            sanitized,
+            [{"finite": 1.5, "missing": None, "infinite": None}],
+        )
+        json.dumps(sanitized, allow_nan=False)
+
     def test_evaluator_rejects_failed_metrics(self):
         outcome = SimulationOutcome(
             candidate_id="candidate-1",
@@ -239,6 +268,69 @@ class AlphaOrchestratorTests(unittest.TestCase):
         self.assertEqual(len(report.compiled), 1)
         self.assertTrue(any('"candidate.saved"' in line for line in lines))
 
+    def test_campaign_duplicate_expression_is_skipped(self):
+        hypothesis = HypothesisSpec(
+            title="Duplicate campaign implementation",
+            economic_rationale=(
+                "Repeatedly simulating the same expression and settings would "
+                "consume budget without adding evidence."
+            ),
+            expected_direction="conditional",
+            research_domains=["technical"],
+            mechanisms=["mean_reversion"],
+            data_concepts=["price reversal"],
+            horizon_days=20,
+            expected_turnover="medium",
+            settings_recommendation=SettingsRecommendation(
+                baseline=BrainConfig(),
+                rationale=(
+                    "Keep the initial settings fixed for duplicate detection."
+                ),
+                evidence_summary=(
+                    "This fixture tests deterministic campaign identity."
+                ),
+                evidence_label="insufficient",
+            ),
+            falsification_conditions=["The implementation adds no new test"],
+            novelty_statement="The duplicate is intentionally not novel.",
+            candidate_budget=1,
+        )
+        candidate = self.candidate(
+            operator(
+                "ts_zscore",
+                operator("vec_avg", field("nws18_qep")),
+                literal(20),
+            )
+        )
+        proposal = ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[candidate],
+        )
+        expression_hash = self.compiler.compile(candidate).expression_hash
+
+        with tempfile.TemporaryDirectory() as directory:
+            events = Path(directory) / "events.jsonl"
+            orchestrator = AlphaResearchOrchestrator(
+                catalog=self.catalog,
+                repository=JsonlRepository(events),
+            )
+            with self.assertRaisesRegex(
+                ExpressionValidationError,
+                "already tested",
+            ):
+                orchestrator.execute_proposal(
+                    "Reject a repeated implementation",
+                    proposal,
+                    campaign_id="ff77cdea-ec3d-4e14-bf3c-b015c7f673f2",
+                    iteration_number=2,
+                    excluded_expression_hashes={expression_hash},
+                )
+            lines = events.read_text(encoding="utf-8").splitlines()
+
+        self.assertTrue(
+            any('"candidate.duplicate_skipped"' in line for line in lines)
+        )
+
     def test_autonomous_discovery_uses_generated_title_as_run_idea(self):
         hypothesis = HypothesisSpec(
             title="Relative earnings revisions predict subsequent returns",
@@ -284,7 +376,13 @@ class AlphaOrchestratorTests(unittest.TestCase):
             catalog=self.catalog,
             repository=Mock(),
         )
-        expected_report = object()
+        expected_report = ResearchReport(
+            run=ResearchRun(
+                idea=hypothesis.title,
+                hypothesis_id=hypothesis.id,
+            ),
+            proposal=proposal,
+        )
         orchestrator.execute_proposal = Mock(return_value=expected_report)
 
         with patch(
@@ -299,6 +397,255 @@ class AlphaOrchestratorTests(unittest.TestCase):
             proposal,
             simulate=False,
         )
+
+    def test_campaign_discover_originates_and_adopts_root_hypothesis(self):
+        hypothesis = HypothesisSpec(
+            title="Estimate revisions diffuse into medium-term returns",
+            economic_rationale=(
+                "Analyst estimate changes may be incorporated gradually as "
+                "investors update expectations at different speeds."
+            ),
+            expected_direction="positive",
+            research_domains=["estimates"],
+            mechanisms=["information_diffusion"],
+            catalysts=["analyst_revision"],
+            data_concepts=["estimate revisions"],
+            horizon_days=20,
+            expected_turnover="medium",
+            settings_recommendation=SettingsRecommendation(
+                baseline=BrainConfig(),
+                rationale=(
+                    "Use the standard neutralized baseline for the initial "
+                    "controlled test."
+                ),
+                evidence_summary=(
+                    "No comparable campaign evidence exists in this fixture."
+                ),
+                evidence_label="insufficient",
+            ),
+            falsification_conditions=[
+                "The effect does not persist out of sample"
+            ],
+            novelty_statement=(
+                "No matching autonomous campaign exists in this fixture."
+            ),
+            candidate_budget=1,
+        )
+        proposal = ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[
+                self.candidate(
+                    operator(
+                        "ts_zscore",
+                        operator("vec_avg", field("nws18_qep")),
+                        literal(20),
+                    )
+                )
+            ],
+        )
+        repository = Mock()
+        orchestrator = AlphaResearchOrchestrator(
+            catalog=self.catalog,
+            repository=repository,
+            policy=SimulationPolicy(max_candidates_per_run=1),
+        )
+
+        def execute_round(idea, prepared, **kwargs):
+            candidate = prepared.candidates[0]
+            return ResearchReport(
+                run=ResearchRun(
+                    idea=idea,
+                    hypothesis_id=prepared.hypothesis.id,
+                    campaign_id=kwargs["campaign_id"],
+                    iteration_number=kwargs["iteration_number"],
+                ),
+                proposal=prepared,
+                compiled=[self.compiler.compile(candidate)],
+            )
+
+        orchestrator.execute_proposal = Mock(side_effect=execute_round)
+        with (
+            patch(
+                "alpha_orchestrator.manager."
+                "AlphaResearchPlanner.plan_autonomously",
+                return_value=proposal,
+            ) as autonomous_planner,
+            patch(
+                "alpha_orchestrator.manager.AlphaResearchPlanner.plan"
+            ) as idea_planner,
+        ):
+            report = orchestrator.discover_campaign(
+                campaign_policy=CampaignPolicy(
+                    batch_size=1,
+                    max_rounds=1,
+                    max_total_simulations=1,
+                )
+            )
+
+        autonomous_planner.assert_called_once_with()
+        idea_planner.assert_not_called()
+        self.assertEqual(report.campaign.idea, hypothesis.title)
+        self.assertEqual(report.rounds[0].run.idea, hypothesis.title)
+        repository.create_campaign.assert_called_once()
+        self.assertGreaterEqual(repository.update_campaign.call_count, 1)
+
+    def test_campaign_keeps_hypothesis_and_links_follow_up_candidate(self):
+        hypothesis = HypothesisSpec(
+            title="News overreaction reverses over the next month",
+            economic_rationale=(
+                "Investors may overreact to unusually negative company news "
+                "before prices normalize over the following month."
+            ),
+            expected_direction="negative",
+            research_domains=["news_sentiment"],
+            mechanisms=["mean_reversion"],
+            catalysts=["news_event"],
+            data_concepts=["news sentiment"],
+            horizon_days=20,
+            expected_turnover="medium",
+            settings_recommendation=SettingsRecommendation(
+                baseline=BrainConfig(),
+                rationale=(
+                    "Use industry neutralization as the controlled baseline."
+                ),
+                evidence_summary=(
+                    "No comparable campaign evidence exists before round one."
+                ),
+                evidence_label="insufficient",
+            ),
+            falsification_conditions=["The reversal is absent out of sample"],
+            novelty_statement="No matching campaign exists in this fixture.",
+            candidate_budget=1,
+        )
+        first = ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[
+                self.candidate(
+                    operator(
+                        "ts_zscore",
+                        operator("vec_avg", field("nws18_qep")),
+                        literal(20),
+                    )
+                )
+            ],
+        )
+        second_hypothesis = hypothesis.model_copy(
+            deep=True,
+            update={
+                "id": "provider-second-hypothesis",
+                "title": "A different title that must not replace the root",
+            },
+        )
+        second = ResearchProposal(
+            hypothesis=second_hypothesis,
+            candidates=[
+                self.candidate(
+                    operator(
+                        "ts_mean",
+                        operator("vec_avg", field("nws18_qep")),
+                        literal(20),
+                    )
+                )
+            ],
+        )
+        repository = Mock()
+        orchestrator = AlphaResearchOrchestrator(
+            catalog=self.catalog,
+            repository=repository,
+            policy=SimulationPolicy(max_candidates_per_run=1),
+        )
+        executed = []
+
+        def execute_round(idea, proposal, **kwargs):
+            executed.append((proposal, kwargs))
+            candidate = proposal.candidates[0]
+            accepted = len(executed) == 2
+            return ResearchReport(
+                run=ResearchRun(
+                    idea=idea,
+                    hypothesis_id=proposal.hypothesis.id,
+                    campaign_id=kwargs["campaign_id"],
+                    iteration_number=kwargs["iteration_number"],
+                ),
+                proposal=proposal,
+                compiled=[self.compiler.compile(candidate)],
+                simulations=[
+                    SimulationOutcome(
+                        candidate_id=candidate.id,
+                        expression_hash=str(len(executed)),
+                        fastexpr="fixture",
+                        alpha_id=f"alpha-{len(executed)}",
+                        success=True,
+                    )
+                ],
+                evaluations=[
+                    EvaluationDecision(
+                        candidate_id=candidate.id,
+                        alpha_id=f"alpha-{len(executed)}",
+                        accepted=accepted,
+                        status=(
+                            RunStatus.ACCEPTED
+                            if accepted
+                            else RunStatus.REJECTED
+                        ),
+                        reasons=[],
+                        metrics={
+                            "sharpe": 1.5 if accepted else -1.5,
+                            "fitness": 1.2 if accepted else 0.2,
+                        },
+                    )
+                ],
+            )
+
+        orchestrator.execute_proposal = Mock(side_effect=execute_round)
+        with patch(
+            "alpha_orchestrator.manager.AlphaResearchPlanner.plan",
+            side_effect=[first, second],
+        ) as planner:
+            report = orchestrator.run_campaign(
+                "Test news overreaction implementations",
+                campaign_policy=CampaignPolicy(
+                    batch_size=1,
+                    max_rounds=3,
+                    max_total_simulations=3,
+                    stop_after_stalled_rounds=2,
+                    confirmation_rounds=0,
+                ),
+            )
+
+        self.assertEqual(report.campaign.status, CampaignStatus.ACCEPTED)
+        self.assertEqual(report.campaign.rounds_completed, 2)
+        self.assertEqual(report.campaign.simulations_used, 2)
+        self.assertEqual(
+            executed[1][0].hypothesis.title,
+            hypothesis.title,
+        )
+        self.assertEqual(
+            executed[1][0].candidates[0].parent_candidate_id,
+            executed[0][0].candidates[0].id,
+        )
+        self.assertEqual(
+            executed[1][0].candidates[0].iteration_number,
+            2,
+        )
+        self.assertEqual(
+            executed[1][0].candidates[0].variation_type,
+            "sign_flip",
+        )
+        self.assertEqual(
+            executed[1][0].candidates[0].expression.operator,
+            "reverse",
+        )
+        self.assertEqual(
+            executed[1][0].candidates[0].expression.arguments[0],
+            executed[0][0].candidates[0].expression,
+        )
+        self.assertIn(
+            "Continue the existing hypothesis campaign",
+            planner.call_args_list[1].args[0],
+        )
+        repository.create_campaign.assert_called_once()
+        self.assertGreaterEqual(repository.update_campaign.call_count, 2)
 
     def test_plain_json_proposal_is_recovered_when_provider_skips_tool(self):
         hypothesis = HypothesisSpec(
@@ -352,6 +699,52 @@ class AlphaOrchestratorTests(unittest.TestCase):
         self.assertIsNotNone(recovered)
         self.assertEqual(recovered.hypothesis.title, hypothesis.title)
         self.assertEqual(len(recovered.candidates), 1)
+
+    def test_plain_json_repair_uses_declared_baseline(self):
+        hypothesis = HypothesisSpec(
+            title="Earnings surprises diffuse gradually into prices",
+            economic_rationale=(
+                "Investors may incorporate unexpected earnings information "
+                "gradually after quarterly announcements."
+            ),
+            expected_direction="positive",
+            research_domains=["earnings"],
+            mechanisms=["information_diffusion"],
+            catalysts=["earnings_release"],
+            data_concepts=["earnings surprise"],
+            horizon_days=20,
+            expected_turnover="medium",
+            settings_recommendation=SettingsRecommendation(
+                baseline=BrainConfig(),
+                rationale="Use the standard controlled baseline configuration.",
+                evidence_summary=(
+                    "Comparable stored setting evidence is currently limited."
+                ),
+                evidence_label="insufficient",
+            ),
+            falsification_conditions=["No drift appears out of sample"],
+            novelty_statement="No comparable prior test exists in this fixture.",
+            candidate_budget=1,
+        )
+        proposal = ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[self.candidate(operator("rank", field("close")))],
+        )
+        payload = proposal.model_dump(mode="json")
+        payload["hypothesis"]["candidate_budget"] = 0
+        payload["candidates"][0]["settings_role"] = "alternative"
+        payload["candidates"][0]["settings"]["neutralization"] = "MARKET"
+        payload["candidates"][0]["settings_rationale"] = ""
+
+        recovered = proposal_from_unstructured_output(json.dumps(payload))
+
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered.hypothesis.candidate_budget, 1)
+        self.assertEqual(recovered.candidates[0].settings_role, "baseline")
+        self.assertEqual(
+            recovered.candidates[0].settings,
+            recovered.hypothesis.settings_recommendation.baseline,
+        )
 
     def test_non_proposal_text_is_not_treated_as_valid_output(self):
         self.assertIsNone(
@@ -421,6 +814,18 @@ class AlphaOrchestratorTests(unittest.TestCase):
         self.assertIn(
             "ResearchProposal JSON schema",
             finalizer.instructions,
+        )
+        self.assertIn("economic_rationale under 600", finalizer.instructions)
+        self.assertIn("at most 4 items", finalizer.instructions)
+        self.assertIn("raw JSON object", JSON_PROPOSAL_FINALIZATION_REQUEST)
+        self.assertNotIn(
+            "submit_research_proposal",
+            JSON_PROPOSAL_FINALIZATION_REQUEST,
+        )
+        self.assertIn("Correct", JSON_PROPOSAL_CORRECTION_REQUEST)
+        self.assertNotIn(
+            "submit_research_proposal",
+            JSON_PROPOSAL_CORRECTION_REQUEST,
         )
 
     def test_settings_alternative_changes_one_factor_and_reuses_expression(self):
