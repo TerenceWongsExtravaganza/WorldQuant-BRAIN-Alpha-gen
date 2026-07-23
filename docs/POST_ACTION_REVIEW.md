@@ -58,6 +58,7 @@ supplies qualitative failure modes; the database supplies comparable evidence.
 | P-024 | Compatible endpoint rejects `response_format` | Planning fails with HTTP 400 even though ordinary chat and tool calls work | For custom base URLs, submit the final Pydantic proposal through a typed function tool; enable native structured outputs only when verified |
 | P-025 | Provider invents non-UUID lineage | A proposal uses IDs such as `hyp-001`, causing Postgres UUID conversion failures | Treat all run, hypothesis, and candidate IDs as code-owned; canonicalize or replace them and relink candidates before persistence |
 | P-026 | Autonomous novelty chasing | The planner selects an area mainly because it has few prior hypotheses, despite weak economic rationale or unusable data | Optimize for expected learning value across plausibility, data availability, viability, crowding, and test cost; never treat missing evidence as proof of opportunity |
+| P-027 | Compatible provider skips final proposal tool | Catalog research completes, but the provider ends with ordinary text instead of calling `submit_research_proposal` | Recover and validate proposal JSON from the response; otherwise issue one bounded finalization turn over the existing research history before failing |
 
 ## Rules already promoted into the system
 

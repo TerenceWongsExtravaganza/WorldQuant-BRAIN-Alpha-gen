@@ -22,6 +22,7 @@ from alpha_orchestrator.fastexpr import (
 from alpha_orchestrator.manager import (
     AlphaResearchOrchestrator,
     load_post_action_review,
+    proposal_from_unstructured_output,
 )
 from alpha_orchestrator.models import (
     AlphaCandidate,
@@ -77,7 +78,7 @@ class AlphaOrchestratorTests(unittest.TestCase):
     def test_live_catalog_snapshot_is_parseable(self):
         self.assertGreaterEqual(len(self.catalog.operators), 80)
         self.assertGreaterEqual(len(self.catalog.fields), 100)
-        self.assertEqual(self.catalog.datasets[0].id, "news18")
+        self.assertIn("news18", {dataset.id for dataset in self.catalog.datasets})
 
     def test_compiler_accepts_vector_aggregation(self):
         candidate = self.candidate(
@@ -258,6 +259,66 @@ class AlphaOrchestratorTests(unittest.TestCase):
             hypothesis.title,
             proposal,
             simulate=False,
+        )
+
+    def test_plain_json_proposal_is_recovered_when_provider_skips_tool(self):
+        hypothesis = HypothesisSpec(
+            title="News overreaction reverses over the next month",
+            economic_rationale=(
+                "Investors may initially overreact to unusually negative "
+                "company news before prices normalize."
+            ),
+            expected_direction="negative",
+            research_domains=["news_sentiment"],
+            mechanisms=["mean_reversion"],
+            catalysts=["news_event"],
+            data_concepts=["news sentiment"],
+            horizon_days=20,
+            expected_turnover="medium",
+            settings_recommendation=SettingsRecommendation(
+                baseline=BrainConfig(),
+                rationale=(
+                    "Use the initial industry-neutral configuration as the "
+                    "mechanism-aligned baseline."
+                ),
+                evidence_summary=(
+                    "Comparable settings evidence is unavailable in this test."
+                ),
+                evidence_label="insufficient",
+            ),
+            falsification_conditions=["The reversal is absent out of sample"],
+            novelty_statement="No comparable prior test exists in this fixture.",
+            candidate_budget=1,
+        )
+        proposal = ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[
+                self.candidate(
+                    operator(
+                        "ts_zscore",
+                        operator("vec_avg", field("nws18_qep")),
+                        literal(20),
+                    )
+                )
+            ],
+        )
+        provider_output = (
+            "Here is the completed proposal:\n```json\n"
+            + proposal.model_dump_json()
+            + "\n```"
+        )
+
+        recovered = proposal_from_unstructured_output(provider_output)
+
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered.hypothesis.title, hypothesis.title)
+        self.assertEqual(len(recovered.candidates), 1)
+
+    def test_non_proposal_text_is_not_treated_as_valid_output(self):
+        self.assertIsNone(
+            proposal_from_unstructured_output(
+                "Research is complete, but no proposal was submitted."
+            )
         )
 
     def test_settings_alternative_changes_one_factor_and_reuses_expression(self):

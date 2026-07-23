@@ -55,6 +55,49 @@ def load_post_action_review() -> str:
         )
 
 
+def proposal_from_unstructured_output(value: Any) -> ResearchProposal | None:
+    """Recover a typed proposal from JSON returned instead of a tool call."""
+
+    if isinstance(value, ResearchProposal):
+        return value
+
+    payloads: list[Any] = []
+    if isinstance(value, dict):
+        payloads.append(value.get("proposal", value))
+    elif isinstance(value, str):
+        text = value.strip()
+        if text.startswith("```") and text.endswith("```"):
+            lines = text.splitlines()
+            if len(lines) >= 3:
+                text = "\n".join(lines[1:-1]).strip()
+
+        decoder = json.JSONDecoder()
+        payloads.append(text)
+        for position, character in enumerate(text):
+            if character != "{":
+                continue
+            try:
+                decoded, _ = decoder.raw_decode(text[position:])
+            except json.JSONDecodeError:
+                continue
+            payloads.append(decoded)
+
+    for payload in payloads:
+        try:
+            if isinstance(payload, str):
+                decoded = json.loads(payload)
+            else:
+                decoded = payload
+            if isinstance(decoded, dict) and isinstance(
+                decoded.get("proposal"), dict
+            ):
+                decoded = decoded["proposal"]
+            return ResearchProposal.model_validate(decoded)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+    return None
+
+
 class AlphaResearchPlanner:
     """One manager agent with narrow, read-only research and catalog tools."""
 
@@ -345,8 +388,41 @@ review.
         if submitted_proposals:
             return submitted_proposals[-1]
         if not provider.structured_outputs_enabled:
+            recovered = proposal_from_unstructured_output(result.final_output)
+            if recovered is not None:
+                return recovered
+
+            finalization_input = result.to_input_list()
+            finalization_input.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "Finalize now. Do not perform more research and do not "
+                        "explain your work. Call submit_research_proposal "
+                        "exactly once with the complete proposal supported by "
+                        "the research and catalog results already in this "
+                        "conversation."
+                    ),
+                }
+            )
+            finalization_result = Runner.run_sync(
+                agent,
+                input=finalization_input,
+                max_turns=4,
+                run_config=RunConfig(
+                    tracing_disabled=not provider.tracing_enabled,
+                ),
+            )
+            if submitted_proposals:
+                return submitted_proposals[-1]
+            recovered = proposal_from_unstructured_output(
+                finalization_result.final_output
+            )
+            if recovered is not None:
+                return recovered
             raise RuntimeError(
-                "model provider ended without calling submit_research_proposal"
+                "model provider did not submit or return a valid "
+                "ResearchProposal after an explicit finalization retry"
             )
         output = result.final_output
         if isinstance(output, ResearchProposal):

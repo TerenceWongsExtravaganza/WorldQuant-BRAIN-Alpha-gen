@@ -1,5 +1,7 @@
 {
   "entries": {
+    "analyst_revision_horizons|EQUITY|USA|TOP3000|1": "model/multi-horizon-analyst-revision-signals--analyst-revision-horizons/equity__usa__top3000__delay-1.md",
+    "model30|EQUITY|USA|TOP3000|1": "model/eps-estimate-model--model30/equity__usa__top3000__delay-1.md",
     "news18|EQUITY|USA|TOP3000|1": "news/ravenpack-news-data--news18/equity__usa__top3000__delay-1.md"
   },
   "version": 1
