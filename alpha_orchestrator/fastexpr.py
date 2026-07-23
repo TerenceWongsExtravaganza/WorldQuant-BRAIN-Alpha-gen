@@ -1,0 +1,236 @@
+"""Deterministic FASTEXPR compilation and structural validation."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from typing import Optional
+
+from .models import (
+    AlphaCandidate,
+    CompiledCandidate,
+    ExpressionNode,
+    FieldRecord,
+    OperatorRecord,
+    SimulationPolicy,
+)
+
+
+BUILTIN_FIELDS = {
+    "market",
+    "country",
+    "sector",
+    "industry",
+    "subindustry",
+}
+SAFE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class ExpressionValidationError(ValueError):
+    """Raised when an LLM-produced expression violates deterministic rules."""
+
+
+@dataclass
+class _NodeResult:
+    text: str
+    value_type: str
+    depth: int
+    node_count: int
+    fields: set[str]
+    operators: set[str]
+
+
+class FastExprCompiler:
+    def __init__(
+        self,
+        *,
+        operators: list[OperatorRecord],
+        fields: list[FieldRecord],
+        policy: Optional[SimulationPolicy] = None,
+    ) -> None:
+        self.operator_map = {operator.name: operator for operator in operators}
+        self.field_map = {field.id: field for field in fields}
+        self.policy = policy or SimulationPolicy()
+
+    def compile(self, candidate: AlphaCandidate) -> CompiledCandidate:
+        result = self._compile_node(candidate.expression, candidate)
+        if result.depth > self.policy.max_expression_depth:
+            raise ExpressionValidationError(
+                f"expression depth {result.depth} exceeds "
+                f"{self.policy.max_expression_depth}"
+            )
+        if result.node_count > self.policy.max_expression_nodes:
+            raise ExpressionValidationError(
+                f"expression has {result.node_count} nodes; maximum is "
+                f"{self.policy.max_expression_nodes}"
+            )
+        payload = {
+            "expression": result.text,
+            "settings": candidate.settings.model_dump(mode="json"),
+        }
+        expression_hash = hashlib.sha256(
+            json.dumps(payload, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        field_records = [
+            self.field_map[field_id]
+            for field_id in sorted(result.fields)
+            if field_id in self.field_map
+        ]
+        user_counts = [
+            record.user_count
+            for record in field_records
+            if record.user_count is not None
+        ]
+        alpha_counts = [
+            record.alpha_count
+            for record in field_records
+            if record.alpha_count is not None
+        ]
+        return CompiledCandidate(
+            candidate=candidate,
+            fastexpr=result.text,
+            expression_hash=expression_hash,
+            depth=result.depth,
+            node_count=result.node_count,
+            dataset_ids=sorted({record.dataset_id for record in field_records}),
+            field_ids=sorted(result.fields),
+            operator_names=sorted(result.operators),
+            average_field_user_count=(
+                sum(user_counts) / len(user_counts) if user_counts else None
+            ),
+            average_field_alpha_count=(
+                sum(alpha_counts) / len(alpha_counts) if alpha_counts else None
+            ),
+        )
+
+    def _compile_node(
+        self,
+        node: ExpressionNode,
+        candidate: AlphaCandidate,
+    ) -> _NodeResult:
+        if node.kind == "literal":
+            value = node.literal
+            if isinstance(value, bool):
+                text = str(value).lower()
+            elif isinstance(value, str):
+                text = json.dumps(value)
+            else:
+                text = str(value)
+            return _NodeResult(text, "SCALAR", 1, 1, set(), set())
+
+        if node.kind == "field":
+            field_id = node.field_id or ""
+            if not SAFE_IDENTIFIER.fullmatch(field_id):
+                raise ExpressionValidationError(f"unsafe field identifier: {field_id!r}")
+            if field_id in BUILTIN_FIELDS:
+                return _NodeResult(field_id, "GROUP", 1, 1, {field_id}, set())
+            field = self.field_map.get(field_id)
+            if field is None:
+                raise ExpressionValidationError(
+                    f"field {field_id!r} is not present in the retrieved catalog"
+                )
+            settings = candidate.settings
+            actual = (
+                field.instrument_type,
+                field.region,
+                field.universe,
+                field.delay,
+            )
+            expected = (
+                settings.instrument_type,
+                settings.region,
+                settings.universe,
+                settings.delay,
+            )
+            if actual != expected:
+                raise ExpressionValidationError(
+                    f"field {field_id!r} is available for {actual}, not {expected}"
+                )
+            return _NodeResult(
+                field_id,
+                field.type.upper(),
+                1,
+                1,
+                {field_id},
+                set(),
+            )
+
+        operator_name = node.operator or ""
+        if not SAFE_IDENTIFIER.fullmatch(operator_name):
+            raise ExpressionValidationError(
+                f"unsafe operator identifier: {operator_name!r}"
+            )
+        operator = self.operator_map.get(operator_name)
+        if operator is None:
+            raise ExpressionValidationError(
+                f"operator {operator_name!r} is not available"
+            )
+        if "REGULAR" not in operator.scopes:
+            raise ExpressionValidationError(
+                f"operator {operator_name!r} is not available in REGULAR scope"
+            )
+
+        children = [self._compile_node(child, candidate) for child in node.arguments]
+        self._validate_argument_count(operator, len(children))
+        if operator_name.startswith("vec_"):
+            if not children or children[0].value_type != "VECTOR":
+                raise ExpressionValidationError(
+                    f"{operator_name} requires a VECTOR as its first argument"
+                )
+            output_type = "MATRIX"
+        else:
+            vector_arguments = [
+                child.text for child in children if child.value_type == "VECTOR"
+            ]
+            if vector_arguments:
+                raise ExpressionValidationError(
+                    f"{operator_name} cannot consume raw VECTOR fields: "
+                    + ", ".join(vector_arguments)
+                )
+            output_type = "MATRIX"
+
+        text = f"{operator_name}({', '.join(child.text for child in children)})"
+        return _NodeResult(
+            text=text,
+            value_type=output_type,
+            depth=1 + max((child.depth for child in children), default=0),
+            node_count=1 + sum(child.node_count for child in children),
+            fields=set().union(*(child.fields for child in children)),
+            operators={operator_name}.union(
+                *(child.operators for child in children)
+            ),
+        )
+
+    @staticmethod
+    def _validate_argument_count(operator: OperatorRecord, actual: int) -> None:
+        if not operator.definitions:
+            if actual == 0:
+                raise ExpressionValidationError(
+                    f"operator {operator.name!r} requires arguments"
+                )
+            return
+        definition = operator.definitions[0]
+        match = re.search(rf"\b{re.escape(operator.name)}\s*\((.*?)\)", definition)
+        if not match:
+            return
+        raw_parameters = [part.strip() for part in match.group(1).split(",")]
+        raw_parameters = [part for part in raw_parameters if part]
+        variadic = any("..." in part for part in raw_parameters)
+        required = sum(
+            1
+            for part in raw_parameters
+            if "=" not in part and "..." not in part
+        )
+        maximum = None if variadic else len(raw_parameters)
+        if actual < required or (maximum is not None and actual > maximum):
+            expected = (
+                f"at least {required}"
+                if maximum is None
+                else f"{required}..{maximum}"
+            )
+            raise ExpressionValidationError(
+                f"{operator.name} received {actual} arguments; expected {expected} "
+                f"from {definition!r}"
+            )

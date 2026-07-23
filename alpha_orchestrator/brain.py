@@ -1,0 +1,254 @@
+"""Budgeted BRAIN simulation execution and deterministic evaluation."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any, Iterable
+
+import pandas as pd
+
+from .fastexpr import FastExprCompiler
+from .models import (
+    AlphaCandidate,
+    CompiledCandidate,
+    EvaluationDecision,
+    EvaluationThresholds,
+    RunStatus,
+    SimulationOutcome,
+    SimulationPolicy,
+)
+
+
+class SimulationBudgetExceeded(RuntimeError):
+    pass
+
+
+@dataclass
+class SimulationBudget:
+    policy: SimulationPolicy
+    candidates_used: int = 0
+    requests_used: int = 0
+
+    def reserve(self, candidate_count: int) -> None:
+        if candidate_count < 1:
+            return
+        requests = math.ceil(
+            candidate_count / self.policy.max_multi_simulation_size
+        )
+        if self.candidates_used + candidate_count > self.policy.max_candidates_per_run:
+            raise SimulationBudgetExceeded(
+                "candidate budget exceeded: "
+                f"{self.candidates_used + candidate_count} > "
+                f"{self.policy.max_candidates_per_run}"
+            )
+        if self.requests_used + requests > self.policy.max_simulation_requests:
+            raise SimulationBudgetExceeded(
+                "simulation-request budget exceeded: "
+                f"{self.requests_used + requests} > "
+                f"{self.policy.max_simulation_requests}"
+            )
+        self.candidates_used += candidate_count
+        self.requests_used += requests
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, pd.DataFrame):
+        return value.where(pd.notna(value), None).to_dict(orient="records")
+    if isinstance(value, pd.Series):
+        return value.where(pd.notna(value), None).to_dict()
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return value
+
+
+class BrainExecutor:
+    def __init__(
+        self,
+        *,
+        session: Any,
+        compiler: FastExprCompiler,
+        policy: SimulationPolicy | None = None,
+    ) -> None:
+        self.session = session
+        self.policy = policy or SimulationPolicy()
+        self.compiler = compiler
+        self.budget = SimulationBudget(self.policy)
+        self._seen_hashes: set[str] = set()
+
+    def compile_candidates(
+        self,
+        candidates: Iterable[AlphaCandidate],
+    ) -> list[CompiledCandidate]:
+        compiled: list[CompiledCandidate] = []
+        for candidate in candidates:
+            item = self.compiler.compile(candidate)
+            if item.expression_hash in self._seen_hashes:
+                continue
+            self._seen_hashes.add(item.expression_hash)
+            compiled.append(item)
+        return compiled
+
+    def simulate(
+        self,
+        candidates: Iterable[AlphaCandidate],
+        *,
+        include_correlations: bool = True,
+        include_yearly_stats: bool = True,
+    ) -> list[SimulationOutcome]:
+        import ace_lib as ace
+
+        compiled = self.compile_candidates(candidates)
+        self.budget.reserve(len(compiled))
+        if not compiled:
+            return []
+
+        alpha_payloads = []
+        by_expression: dict[str, CompiledCandidate] = {}
+        for item in compiled:
+            settings = item.candidate.settings
+            payload = ace.generate_alpha(
+                regular=item.fastexpr,
+                region=settings.region,
+                universe=settings.universe,
+                delay=settings.delay,
+                decay=settings.decay,
+                neutralization=settings.neutralization,
+                truncation=settings.truncation,
+                pasteurization=settings.pasteurization,
+                test_period=settings.test_period,
+                unit_handling=settings.unit_handling,
+                nan_handling=settings.nan_handling,
+                max_trade=settings.max_trade,
+            )
+            alpha_payloads.append(payload)
+            by_expression[item.fastexpr] = item
+
+        results = ace.simulate_alpha_list_multi(
+            self.session,
+            alpha_payloads,
+            limit_of_concurrent_simulations=self.policy.max_concurrent_simulations,
+            limit_of_multi_simulations=self.policy.max_multi_simulation_size,
+            simulation_config={
+                **ace.DEFAULT_CONFIG,
+                "get_stats": include_yearly_stats,
+                "check_self_corr": include_correlations,
+                "check_prod_corr": include_correlations,
+            },
+        )
+
+        outcomes: list[SimulationOutcome] = []
+        for result in results:
+            simulate_data = result.get("simulate_data") or {}
+            expression = simulate_data.get("regular", "")
+            compiled_item = by_expression.get(expression)
+            if compiled_item is None:
+                continue
+            stats_records = _json_safe(result.get("is_stats"))
+            metrics = stats_records[0] if stats_records else {}
+            outcomes.append(
+                SimulationOutcome(
+                    candidate_id=compiled_item.candidate.id,
+                    expression_hash=compiled_item.expression_hash,
+                    fastexpr=compiled_item.fastexpr,
+                    alpha_id=result.get("alpha_id"),
+                    success=result.get("alpha_id") is not None,
+                    metrics=metrics,
+                    tests=_json_safe(result.get("is_tests")) or [],
+                    train=_json_safe(result.get("train")) or {},
+                    test=_json_safe(result.get("test")) or {},
+                    raw_result={
+                        "yearly_stats": _json_safe(result.get("stats")),
+                        "pnl": _json_safe(result.get("pnl")),
+                        "simulate_data": _json_safe(simulate_data),
+                    },
+                )
+            )
+        return outcomes
+
+
+class DeterministicEvaluator:
+    def __init__(
+        self,
+        thresholds: EvaluationThresholds | None = None,
+    ) -> None:
+        self.thresholds = thresholds or EvaluationThresholds()
+
+    def evaluate(self, outcome: SimulationOutcome) -> EvaluationDecision:
+        reasons: list[str] = []
+        metrics = outcome.metrics
+        if not outcome.success:
+            reasons.append("simulation did not produce a BRAIN alpha ID")
+
+        sharpe = metrics.get("sharpe")
+        fitness = metrics.get("fitness")
+        turnover = metrics.get("turnover")
+        if sharpe is None or float(sharpe) < self.thresholds.min_sharpe:
+            reasons.append(
+                f"Sharpe {sharpe!r} is below {self.thresholds.min_sharpe}"
+            )
+        if fitness is None or float(fitness) < self.thresholds.min_fitness:
+            reasons.append(
+                f"fitness {fitness!r} is below {self.thresholds.min_fitness}"
+            )
+        if turnover is None:
+            reasons.append("turnover was not reported")
+        elif not (
+            self.thresholds.min_turnover
+            <= float(turnover)
+            <= self.thresholds.max_turnover
+        ):
+            reasons.append(
+                f"turnover {turnover!r} is outside "
+                f"{self.thresholds.min_turnover}..{self.thresholds.max_turnover}"
+            )
+
+        failed_tests = [
+            test
+            for test in outcome.tests
+            if str(test.get("result", "")).upper() == "FAIL"
+        ]
+        if self.thresholds.require_no_failed_tests and failed_tests:
+            names = [str(test.get("name", "UNKNOWN")) for test in failed_tests]
+            reasons.append("failed BRAIN tests: " + ", ".join(names))
+
+        for test in outcome.tests:
+            name = str(test.get("name", "")).upper()
+            value = test.get("value")
+            if value is None:
+                continue
+            if (
+                name == "SELF_CORRELATION"
+                and float(value) >= self.thresholds.max_self_correlation
+            ):
+                reasons.append(
+                    f"self correlation {value} exceeds "
+                    f"{self.thresholds.max_self_correlation}"
+                )
+            if (
+                name == "PROD_CORRELATION"
+                and float(value) > self.thresholds.max_production_correlation
+            ):
+                reasons.append(
+                    f"production correlation {value} exceeds "
+                    f"{self.thresholds.max_production_correlation}"
+                )
+
+        accepted = outcome.success and not reasons
+        return EvaluationDecision(
+            candidate_id=outcome.candidate_id,
+            alpha_id=outcome.alpha_id,
+            accepted=accepted,
+            status=RunStatus.ACCEPTED if accepted else RunStatus.REJECTED,
+            reasons=reasons or ["all configured deterministic gates passed"],
+            metrics=metrics,
+            evaluator_version="1.0",
+            thresholds=self.thresholds.model_dump(mode="json"),
+        )
