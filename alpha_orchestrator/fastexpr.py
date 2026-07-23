@@ -26,6 +26,12 @@ BUILTIN_FIELDS = {
     "subindustry",
 }
 SAFE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SCALAR_IDENTITY_VECTOR_REDUCERS = {
+    "vec_avg",
+    "vec_max",
+    "vec_min",
+    "vec_sum",
+}
 
 
 class ExpressionValidationError(ValueError):
@@ -53,6 +59,44 @@ class FastExprCompiler:
         self.operator_map = {operator.name: operator for operator in operators}
         self.field_map = {field.id: field for field in fields}
         self.policy = policy or SimulationPolicy()
+
+    def repair_redundant_vector_reducers(
+        self,
+        candidate: AlphaCandidate,
+    ) -> tuple[AlphaCandidate, list[str]]:
+        """Remove identity-like vec reducers applied directly to scalar fields."""
+
+        repairs: list[str] = []
+
+        def repair(node: ExpressionNode) -> ExpressionNode:
+            repaired_arguments = [repair(argument) for argument in node.arguments]
+            repaired_node = node.model_copy(
+                deep=True,
+                update={"arguments": repaired_arguments},
+            )
+            if (
+                repaired_node.kind == "operator"
+                and repaired_node.operator in SCALAR_IDENTITY_VECTOR_REDUCERS
+                and len(repaired_arguments) == 1
+                and repaired_arguments[0].kind == "field"
+            ):
+                field_id = repaired_arguments[0].field_id or ""
+                field = self.field_map.get(field_id)
+                if field is not None and field.type.upper() != "VECTOR":
+                    repairs.append(
+                        f"removed {repaired_node.operator} around "
+                        f"{field.type.upper()} field {field_id}"
+                    )
+                    return repaired_arguments[0]
+            return repaired_node
+
+        expression = repair(candidate.expression)
+        if not repairs:
+            return candidate, []
+        return candidate.model_copy(
+            deep=True,
+            update={"expression": expression},
+        ), repairs
 
     def compile(self, candidate: AlphaCandidate) -> CompiledCandidate:
         result = self._compile_node(candidate.expression, candidate)

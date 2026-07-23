@@ -334,12 +334,14 @@ Return a ResearchProposal. Build every expression as an ExpressionNode tree:
   {{"kind":"operator","operator":"ts_mean","arguments":[...]}}
 
 VECTOR fields must first be wrapped by an available vec_* operator. Use only
-REGULAR-scope operators returned by search_operators. Prefer economically
-distinct candidates rather than parameter sweeps. Keep expression depth modest.
-Each candidate must explain its rationale. Leave hypothesis_id blank on
-candidates; code will link it. Omit hypothesis and candidate ID fields so code
-can assign UUIDs; never invent placeholder IDs such as hyp-001. Include explicit
-falsification conditions.
+REGULAR-scope operators returned by search_operators. MATRIX fields are already
+scalar matrices and must not be wrapped in vec_* operators. Check every
+retrieved field's exact type before building its expression. Prefer
+economically distinct candidates rather than parameter sweeps. Keep expression
+depth modest. Each candidate must explain its rationale. Leave hypothesis_id
+blank on candidates; code will link it. Omit hypothesis and candidate ID fields
+so code can assign UUIDs; never invent placeholder IDs such as hyp-001. Include
+explicit falsification conditions.
 There is no alpha-submission tool and passing candidates still require human
 review.
 """.strip()
@@ -553,23 +555,62 @@ class AlphaResearchOrchestrator:
                 fields=self.catalog.fields,
                 policy=self.policy,
             )
-            for candidate in proposal.candidates:
+            for index, candidate in enumerate(proposal.candidates):
                 try:
                     compiled = compiler.compile(candidate)
                 except ExpressionValidationError as exc:
-                    report.compile_errors[candidate.id] = str(exc)
-                    self.repository.save_event(
-                        run.id,
-                        "candidate.compile_failed",
-                        {"candidate": candidate, "error": str(exc)},
+                    repaired_candidate, repairs = (
+                        compiler.repair_redundant_vector_reducers(candidate)
                     )
-                    continue
+                    if repairs:
+                        try:
+                            compiled = compiler.compile(repaired_candidate)
+                        except ExpressionValidationError as repaired_exc:
+                            report.compile_errors[candidate.id] = str(repaired_exc)
+                            self.repository.save_event(
+                                run.id,
+                                "candidate.compile_failed",
+                                {
+                                    "candidate": repaired_candidate,
+                                    "error": str(repaired_exc),
+                                    "original_error": str(exc),
+                                    "attempted_repairs": repairs,
+                                },
+                            )
+                            continue
+                        proposal.candidates[index] = repaired_candidate
+                        self.repository.save_event(
+                            run.id,
+                            "candidate.compile_repaired",
+                            {
+                                "candidate_id": candidate.id,
+                                "original_expression": candidate.expression,
+                                "repaired_expression": (
+                                    repaired_candidate.expression
+                                ),
+                                "original_error": str(exc),
+                                "repairs": repairs,
+                            },
+                        )
+                    else:
+                        report.compile_errors[candidate.id] = str(exc)
+                        self.repository.save_event(
+                            run.id,
+                            "candidate.compile_failed",
+                            {"candidate": candidate, "error": str(exc)},
+                        )
+                        continue
                 report.compiled.append(compiled)
                 self.repository.save_candidate(run.id, compiled)
 
             if not report.compiled:
+                details = "; ".join(
+                    f"{candidate_id}: {error}"
+                    for candidate_id, error in report.compile_errors.items()
+                )
                 raise ExpressionValidationError(
                     "no candidate passed deterministic compilation"
+                    + (f": {details}" if details else "")
                 )
             self._transition(run, RunStatus.COMPILED)
             self._transition(run, RunStatus.VALIDATED)

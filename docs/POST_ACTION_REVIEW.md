@@ -59,6 +59,7 @@ supplies qualitative failure modes; the database supplies comparable evidence.
 | P-025 | Provider invents non-UUID lineage | A proposal uses IDs such as `hyp-001`, causing Postgres UUID conversion failures | Treat all run, hypothesis, and candidate IDs as code-owned; canonicalize or replace them and relink candidates before persistence |
 | P-026 | Autonomous novelty chasing | The planner selects an area mainly because it has few prior hypotheses, despite weak economic rationale or unusable data | Optimize for expected learning value across plausibility, data availability, viability, crowding, and test cost; never treat missing evidence as proof of opportunity |
 | P-027 | Compatible provider skips final proposal tool | Catalog research completes, but the provider ends with ordinary text instead of calling `submit_research_proposal` | Recover and validate proposal JSON from the response; otherwise issue one bounded finalization turn over the existing research history before failing |
+| P-028 | Scalar field wrapped as VECTOR | A MATRIX field is passed through `vec_avg` or another `vec_*` reducer, so every candidate fails deterministic compilation | Tell the planner that MATRIX fields are already scalar; deterministically remove only identity-like vector reducers directly around verified non-VECTOR fields and record the repair |
 
 ## Rules already promoted into the system
 

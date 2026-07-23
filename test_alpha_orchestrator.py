@@ -107,6 +107,43 @@ class AlphaOrchestratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ExpressionValidationError, "raw VECTOR"):
             self.compiler.compile(candidate)
 
+    def test_repair_removes_vec_avg_around_matrix_field(self):
+        candidate = self.candidate(
+            operator(
+                "ts_zscore",
+                operator("vec_avg", field("preferred_earnings_revision_component_short")),
+                literal(20),
+            )
+        )
+
+        repaired, repairs = self.compiler.repair_redundant_vector_reducers(
+            candidate
+        )
+        compiled = self.compiler.compile(repaired)
+
+        self.assertEqual(
+            compiled.fastexpr,
+            "ts_zscore(preferred_earnings_revision_component_short, 20)",
+        )
+        self.assertEqual(len(repairs), 1)
+        self.assertIn("MATRIX field", repairs[0])
+
+    def test_repair_preserves_vec_avg_around_vector_field(self):
+        candidate = self.candidate(
+            operator(
+                "ts_zscore",
+                operator("vec_avg", field("nws18_qep")),
+                literal(20),
+            )
+        )
+
+        repaired, repairs = self.compiler.repair_redundant_vector_reducers(
+            candidate
+        )
+
+        self.assertIs(repaired, candidate)
+        self.assertEqual(repairs, [])
+
     def test_compiler_rejects_unknown_operator(self):
         candidate = self.candidate(operator("invented_operator", literal(1)))
         with self.assertRaisesRegex(ExpressionValidationError, "not available"):
