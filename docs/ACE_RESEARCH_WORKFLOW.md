@@ -646,7 +646,7 @@ As of 2026-07-23:
 - The planner reads post-action lessons, searches prior research, retrieves
   area and setting scorecards, and verifies account setting choices before
   generating a proposal.
-- The complete automated test suite passes: 53 tests.
+- The complete automated test suite passes: 54 tests.
 - Two live simulation attempts produced the same alpha `vRveEr7Q`; both
   completed, but the research decision remained `REJECTED`.
 - The latest run is normalized in Supabase with 26 checks, 11 yearly records,

@@ -457,7 +457,7 @@ Last full test command:
 Result:
 
 ```text
-53 tests passed
+54 tests passed
 ```
 
 The CLI also supports one-shot autonomous research discovery with no

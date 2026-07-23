@@ -19,6 +19,7 @@ from .models import (
     ResearchRun,
     RunStatus,
     SimulationPolicy,
+    settings_fingerprint,
     structural_settings_signature,
 )
 from .repository import ResearchRepository
@@ -98,31 +99,93 @@ def proposal_from_unstructured_output(value: Any) -> ResearchProposal | None:
     return None
 
 
-def build_forced_proposal_finalizer(model: Any, submit_tool: Any) -> Any:
-    """Build a one-tool agent whose next response must submit a proposal."""
+def build_json_proposal_finalizer(model: Any) -> Any:
+    """Build a tool-free finalizer for restricted compatible providers."""
 
-    from agents import Agent, ModelSettings
+    from agents import Agent
 
+    schema = json.dumps(
+        ResearchProposal.model_json_schema(),
+        separators=(",", ":"),
+    )
     return Agent(
         name="Research Proposal Finalizer",
         instructions=(
             "The research and catalog work is already complete in the supplied "
-            "conversation. Do not explain, ask questions, or call any research "
-            "tools. Reconstruct the complete proposal from that evidence and "
-            "call submit_research_proposal exactly once. The tool call is your "
-            "only permitted response."
+            "conversation. Reconstruct the complete proposal from that evidence. "
+            "Return exactly one JSON object conforming to the schema below. Do "
+            "not use Markdown fences, explain, ask questions, or call tools. "
+            "Omit hypothesis and candidate IDs so the application can assign "
+            "UUIDs. ResearchProposal JSON schema:\n"
+            + schema
         ),
         model=model,
-        model_settings=ModelSettings(
-            tool_choice="submit_research_proposal",
-            parallel_tool_calls=False,
-        ),
-        tools=[submit_tool],
+        tools=[],
         output_type=None,
-        tool_use_behavior={
-            "stop_at_tool_names": ["submit_research_proposal"]
+    )
+
+
+def constrain_planner_proposal(
+    proposal: ResearchProposal,
+    candidate_budget: int,
+) -> ResearchProposal:
+    """Enforce the code-owned candidate ceiling on provider output."""
+
+    if len(proposal.candidates) <= candidate_budget:
+        return proposal
+
+    recommendation = proposal.hypothesis.settings_recommendation
+    baseline_fingerprint = settings_fingerprint(recommendation.baseline)
+    baseline_candidates = [
+        candidate
+        for candidate in proposal.candidates
+        if (
+            candidate.settings_role == "baseline"
+            and settings_fingerprint(candidate.settings) == baseline_fingerprint
+        )
+    ]
+    selected = baseline_candidates[:candidate_budget]
+    selected_expressions = {
+        candidate.expression.model_dump_json() for candidate in selected
+    }
+
+    declared_alternatives = {
+        settings_fingerprint(settings): settings
+        for settings in recommendation.alternatives
+    }
+    represented_alternatives: set[str] = set()
+    for candidate in proposal.candidates:
+        if len(selected) >= candidate_budget:
+            break
+        fingerprint = settings_fingerprint(candidate.settings)
+        if (
+            candidate.settings_role == "alternative"
+            and fingerprint in declared_alternatives
+            and candidate.expression.model_dump_json() in selected_expressions
+            and fingerprint not in represented_alternatives
+        ):
+            selected.append(candidate)
+            represented_alternatives.add(fingerprint)
+
+    kept_alternatives = [
+        settings
+        for settings in recommendation.alternatives
+        if settings_fingerprint(settings) in represented_alternatives
+    ]
+    constrained_recommendation = recommendation.model_copy(
+        deep=True,
+        update={"alternatives": kept_alternatives},
+    )
+    constrained_hypothesis = proposal.hypothesis.model_copy(
+        deep=True,
+        update={
+            "candidate_budget": candidate_budget,
+            "settings_recommendation": constrained_recommendation,
         },
-        reset_tool_choice=False,
+    )
+    return ResearchProposal(
+        hypothesis=constrained_hypothesis,
+        candidates=selected,
     )
 
 
@@ -435,14 +498,11 @@ review.
                     ),
                 }
             )
-            finalizer = build_forced_proposal_finalizer(
-                agent.model,
-                submit_research_proposal,
-            )
+            finalizer = build_json_proposal_finalizer(agent.model)
             finalization_result = Runner.run_sync(
                 finalizer,
                 input=finalization_input,
-                max_turns=2,
+                max_turns=1,
                 run_config=RunConfig(
                     tracing_disabled=not provider.tracing_enabled,
                 ),
@@ -455,8 +515,8 @@ review.
             if recovered is not None:
                 return recovered
             raise RuntimeError(
-                "model provider did not submit or return a valid "
-                "ResearchProposal after an explicit finalization retry"
+                "model provider did not submit or return valid "
+                "ResearchProposal JSON after a tool-free finalization pass"
             )
         output = result.final_output
         if isinstance(output, ResearchProposal):
@@ -506,7 +566,10 @@ class AlphaResearchOrchestrator:
             model=self.model,
             candidate_budget=self.policy.max_candidates_per_run,
         )
-        proposal = planner.plan(idea)
+        proposal = constrain_planner_proposal(
+            planner.plan(idea),
+            self.policy.max_candidates_per_run,
+        )
         return self.execute_proposal(idea, proposal, simulate=simulate)
 
     def discover_and_run(self, *, simulate: bool = False) -> ResearchReport:
@@ -519,7 +582,10 @@ class AlphaResearchOrchestrator:
             model=self.model,
             candidate_budget=self.policy.max_candidates_per_run,
         )
-        proposal = planner.plan_autonomously()
+        proposal = constrain_planner_proposal(
+            planner.plan_autonomously(),
+            self.policy.max_candidates_per_run,
+        )
         research_statement = proposal.hypothesis.title
         return self.execute_proposal(
             research_statement,

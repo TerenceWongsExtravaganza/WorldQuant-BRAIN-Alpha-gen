@@ -21,7 +21,8 @@ from alpha_orchestrator.fastexpr import (
 )
 from alpha_orchestrator.manager import (
     AlphaResearchOrchestrator,
-    build_forced_proposal_finalizer,
+    build_json_proposal_finalizer,
+    constrain_planner_proposal,
     load_post_action_review,
     proposal_from_unstructured_output,
 )
@@ -359,30 +360,68 @@ class AlphaOrchestratorTests(unittest.TestCase):
             )
         )
 
-    def test_finalizer_forces_the_only_proposal_submission_tool(self):
-        from agents import function_tool
-
-        @function_tool
-        def submit_research_proposal(proposal: ResearchProposal) -> str:
-            """Submit a completed proposal."""
-
-            return proposal.hypothesis.title
-
-        finalizer = build_forced_proposal_finalizer(
-            "provider-model",
-            submit_research_proposal,
+    def test_planner_proposal_is_constrained_to_code_owned_budget(self):
+        hypothesis = HypothesisSpec(
+            title="Bounded analyst-revision candidates",
+            economic_rationale=(
+                "Analyst estimate revisions may diffuse into prices over "
+                "several economically distinct horizons."
+            ),
+            expected_direction="positive",
+            research_domains=["estimates"],
+            mechanisms=["information_diffusion"],
+            catalysts=["analyst_revision"],
+            data_concepts=["estimate revisions"],
+            horizon_days=20,
+            expected_turnover="medium",
+            settings_recommendation=SettingsRecommendation(
+                baseline=BrainConfig(),
+                rationale=(
+                    "Use the initial configuration as the controlled baseline."
+                ),
+                evidence_summary=(
+                    "Stored evidence is insufficient to change the baseline."
+                ),
+                evidence_label="insufficient",
+            ),
+            falsification_conditions=["The effect is absent out of sample"],
+            novelty_statement="No matching bounded test exists in this fixture.",
+            candidate_budget=3,
+        )
+        proposal = ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[
+                self.candidate(operator("rank", field("close"))),
+                self.candidate(operator("rank", field("volume"))),
+                self.candidate(
+                    operator(
+                        "ts_zscore",
+                        operator("vec_avg", field("nws18_qep")),
+                        literal(20),
+                    )
+                ),
+            ],
         )
 
+        constrained = constrain_planner_proposal(proposal, 1)
+
+        self.assertEqual(len(constrained.candidates), 1)
+        self.assertEqual(constrained.hypothesis.candidate_budget, 1)
         self.assertEqual(
-            finalizer.model_settings.tool_choice,
-            "submit_research_proposal",
+            constrained.hypothesis.settings_recommendation.alternatives,
+            [],
         )
-        self.assertFalse(finalizer.model_settings.parallel_tool_calls)
-        self.assertEqual(
-            [tool.name for tool in finalizer.tools],
-            ["submit_research_proposal"],
+
+    def test_finalizer_uses_plain_json_without_tools_or_response_format(self):
+        finalizer = build_json_proposal_finalizer("provider-model")
+
+        self.assertEqual(finalizer.tools, [])
+        self.assertIsNone(finalizer.output_type)
+        self.assertIsNone(finalizer.model_settings.tool_choice)
+        self.assertIn(
+            "ResearchProposal JSON schema",
+            finalizer.instructions,
         )
-        self.assertFalse(finalizer.reset_tool_choice)
 
     def test_settings_alternative_changes_one_factor_and_reuses_expression(self):
         baseline = BrainConfig()
