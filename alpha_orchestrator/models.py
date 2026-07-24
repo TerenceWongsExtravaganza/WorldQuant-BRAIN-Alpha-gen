@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Optional
@@ -432,6 +433,36 @@ class SimulationPolicy(BaseModel):
     max_expression_depth: int = Field(default=8, ge=1, le=20)
     max_expression_nodes: int = Field(default=40, ge=1, le=200)
 
+    @classmethod
+    def from_env(cls, **overrides: Any) -> "SimulationPolicy":
+        """Load runtime simulation concurrency with explicit overrides winning."""
+
+        values = dict(overrides)
+        loaded_from_env = False
+        if "max_concurrent_simulations" not in values:
+            raw_value = os.environ.get(
+                "ALPHA_MAX_CONCURRENT_SIMULATIONS",
+                "",
+            ).strip()
+            if raw_value:
+                loaded_from_env = True
+                try:
+                    values["max_concurrent_simulations"] = int(raw_value)
+                except ValueError as exc:
+                    raise ValueError(
+                        "ALPHA_MAX_CONCURRENT_SIMULATIONS must be an integer "
+                        "between 1 and 8"
+                    ) from exc
+        try:
+            return cls(**values)
+        except ValueError as exc:
+            if loaded_from_env:
+                raise ValueError(
+                    "ALPHA_MAX_CONCURRENT_SIMULATIONS must be an integer "
+                    "between 1 and 8"
+                ) from exc
+            raise
+
 
 class CampaignPolicy(BaseModel):
     batch_size: int = Field(default=8, ge=1, le=50)
@@ -513,6 +544,11 @@ class ResearchRun(BaseModel):
 class ResearchReport(BaseModel):
     run: ResearchRun
     proposal: Optional[ResearchProposal] = None
+    planning_diagnostics: dict[str, Any] = Field(default_factory=dict)
+    report_generated_at: Optional[datetime] = None
+    failure_phase: Optional[str] = None
+    error_type: Optional[str] = None
+    partial: bool = False
     compiled: list[CompiledCandidate] = Field(default_factory=list)
     compile_errors: dict[str, str] = Field(default_factory=dict)
     simulations: list[SimulationOutcome] = Field(default_factory=list)
@@ -546,3 +582,9 @@ class ResearchCampaign(BaseModel):
 class CampaignReport(BaseModel):
     campaign: ResearchCampaign
     rounds: list[ResearchReport] = Field(default_factory=list)
+    planning_failures: list[dict[str, Any]] = Field(default_factory=list)
+    current_iteration: int = Field(default=0, ge=0)
+    report_generated_at: Optional[datetime] = None
+    failure_phase: Optional[str] = None
+    error_type: Optional[str] = None
+    partial: bool = False

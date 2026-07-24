@@ -171,6 +171,8 @@ def expand_dict_columns(data: pd.DataFrame) -> pd.DataFrame:
         pandas.DataFrame: A new DataFrame with expanded columns.
     """
     dict_columns = list(filter(lambda x: isinstance(data[x].iloc[0], dict), data.columns))
+    if not dict_columns:
+        return data
     new_columns = pd.concat(
         [data[col].apply(pd.Series).rename(columns=lambda x: f"{col}_{x}") for col in dict_columns],
         axis=1,

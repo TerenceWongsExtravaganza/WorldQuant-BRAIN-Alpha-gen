@@ -117,7 +117,7 @@ def main() -> int:
         catalog=catalog,
         repository=repository_from_env(),
         config=config,
-        policy=SimulationPolicy(max_candidates_per_run=1),
+        policy=SimulationPolicy.from_env(max_candidates_per_run=1),
     )
     report = orchestrator.execute_proposal(
         "Test whether unusually negative company news sentiment mean reverts",

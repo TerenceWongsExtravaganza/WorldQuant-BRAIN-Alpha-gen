@@ -1706,7 +1706,19 @@ def get_operators(s: SingleSession) -> pd.DataFrame:
     return df.explode('scope').reset_index(drop=True)
 
 
-def get_instrument_type_region_delay(s: SingleSession) -> pd.DataFrame:
+def get_simulation_setting_schema(s: SingleSession) -> dict:
+    """Return the account-visible BRAIN simulation settings schema."""
+
+    response = s.options(brain_api_url + "/simulations")
+    response.raise_for_status()
+    payload = response.json()
+    return payload["actions"]["POST"]["settings"]["children"]
+
+
+def get_instrument_type_region_delay(
+    s: SingleSession,
+    settings_options: Optional[dict] = None,
+) -> pd.DataFrame:
     """
     Retrieves and organizes instrument type, region, and delay data into a DataFrame.
 
@@ -1722,11 +1734,17 @@ def get_instrument_type_region_delay(s: SingleSession) -> pd.DataFrame:
     of instrument type, region, and delay. This list is then converted into a DataFrame and returned.
     """
 
-    settings_options = s.options(brain_api_url + '/simulations').json()['actions']['POST']['settings']['children']
+    settings_options = (
+        settings_options
+        if settings_options is not None
+        else get_simulation_setting_schema(s)
+    )
     data = [
         {settings_options[key]['label']: settings_options[key]['choices']}
         for key in settings_options.keys()
-        if settings_options[key]['type'] == 'choice'
+        if settings_options[key].get('type') == 'choice'
+        and 'label' in settings_options[key]
+        and 'choices' in settings_options[key]
     ]
 
     instrument_type_data = {}

@@ -288,11 +288,23 @@ candidate variants—as the primary unit, and report sample confidence,
 smoothed acceptance, simulations consumed, performance, stability, failed
 checks, field popularity, viability, and correlation-based crowding.
 
-Simulation settings are also researched rather than blindly swept. The planner
-retrieves account-enabled neutralizations and setting scorecards for the
-hypothesis's domain or mechanism. It records an evidence-labelled baseline and
-may propose at most two alternatives. Each alternative must change exactly one
-tunable setting and reuse the identical baseline expression.
+Simulation settings are also researched rather than blindly swept. For an
+online run, the planner pulls the connected account's complete simulation
+setting schema: valid instrument/region/delay/universe contexts, contextual
+neutralizations, choice values, and numeric limits. It can select the
+hypothesis-fit context and queries datasets and fields in that selected context.
+It combines those hard account constraints with setting scorecards for the
+hypothesis's domain or mechanism to choose decay, truncation, neutralization,
+pasteurization, NaN handling, and max trade. It records an evidence-labelled
+baseline and may propose at most two alternatives. Each alternative must change
+exactly one tunable setting and reuse the identical baseline expression.
+
+Every recommended profile is checked again before persistence or simulation.
+If the BRAIN settings endpoint is unavailable, the planner safely retains the
+CLI structural context instead of inventing another region or universe. In a
+campaign, the selected structural context is fixed after round one so later
+rounds compare implementations consistently while tunable settings may continue
+to improve through controlled tests.
 
 The planner also reads `docs/POST_ACTION_REVIEW.md` before proposing a
 hypothesis. This living review records recurring research pitfalls, corrective
@@ -335,6 +347,11 @@ This uses the manager LLM and only cached BRAIN catalogs:
 
 The report is written beneath `research_runs/<run-id>/report.json`. A planning
 run compiles and validates candidates but does not simulate or submit them.
+Reports are written for both successful and failed terminal states. A failure
+report contains the exception type, failure phase, run error, planner
+diagnostics, and any proposal, compiled candidates, simulations, or evaluations
+completed before the failure. Supplying `--output PATH` uses that path for
+either outcome. Report writes are atomic.
 
 ### Let the LLM originate the research statement
 
@@ -353,6 +370,16 @@ expansion, or add `--simulate` to explicitly authorize BRAIN simulation:
 
 Autonomous discovery does not submit alphas and does not run continuously; each
 command creates exactly one bounded research proposal.
+
+Planning is protected by separate exploration, finalization, and wall-clock
+budgets. The application preloads lessons, account settings, area scorecards,
+and semantic prior-research results before the model starts. Repeated tool
+requests are cached, and dataset, field, vector-memory, setting-scorecard, and
+operator lookups have configurable quotas. The defaults allow 16 exploration
+turns, two tool-free finalization attempts, and 15 minutes total. Configure
+these with the `ALPHA_AGENT_*` planner variables in `.env.example`. Successful
+run reports include `planning_diagnostics`, and the same summary is persisted
+as a `planner.completed` run event.
 
 ### Iteratively improve one hypothesis
 
@@ -398,9 +425,19 @@ confirmation rounds, improvement stalls, or a round/simulation budget is
 exhausted. One additional controlled confirmation round is the default; set
 `--confirmation-rounds 0` to stop on the first accepted round.
 
+If a campaign round exhausts its planning budget, the campaign retries that
+round once with half the candidate batch and reuses the captured evidence. If
+the retry also fails, only that round is skipped; completed rounds and their
+simulations remain intact. The campaign report records each skipped planning
+round under `planning_failures`, and terminal/Telegram progress identifies the
+recovery or skip.
+
 The complete campaign report is written beneath
 `research_runs/campaigns/<campaign-id>/campaign.json`. Campaigns still never
-submit alphas automatically.
+submit alphas automatically. Failed campaigns write the same file with status
+`FAILED`, failure metadata, completed rounds, and any partial failing round.
+The top-level `current_iteration` records the most recent attempted round;
+`campaign.rounds_completed` separately records the latest completed round.
 
 ### Plan with live catalog expansion
 
@@ -425,6 +462,13 @@ deterministic Sharpe, fitness, turnover, BRAIN-test, self-correlation, and
 production-correlation gates. Accepted means "passed research gates"; the
 orchestrator intentionally has no submission tool. Submission remains a human
 decision.
+
+Set `ALPHA_MAX_CONCURRENT_SIMULATIONS` in `.env` to control concurrent BRAIN
+batches. The accepted range is `1..8`; the default is `3`:
+
+```env
+ALPHA_MAX_CONCURRENT_SIMULATIONS=5
+```
 
 ### Execute a reviewed proposal
 

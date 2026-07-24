@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from .catalog import CatalogService
 from .env import load_dotenv
@@ -14,7 +17,12 @@ from .models import (
     BrainConfig,
     CampaignPolicy,
     CampaignReport,
+    CampaignStatus,
+    ResearchCampaign,
     ResearchProposal,
+    ResearchReport,
+    ResearchRun,
+    RunStatus,
     SimulationPolicy,
 )
 from .progress import ResearchProgressNotifier
@@ -239,11 +247,26 @@ def _session(offline: bool):
     return ace.start_session()
 
 
-def _write_report(report, output: Path | None) -> Path:
-    path = output or Path("research_runs") / report.run.id / "report.json"
+def _write_json_report(report, path: Path) -> Path:
+    """Atomically write the latest terminal run state."""
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    report.report_generated_at = datetime.now(timezone.utc)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(
+            report.model_dump_json(indent=2),
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return path
+
+
+def _write_report(report: ResearchReport, output: Path | None) -> Path:
+    path = output or Path("research_runs") / report.run.id / "report.json"
+    return _write_json_report(report, path)
 
 
 def _write_campaign_report(
@@ -257,9 +280,76 @@ def _write_campaign_report(
         / report.campaign.id
         / "campaign.json"
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
-    return path
+    return _write_json_report(report, path)
+
+
+def _command_idea(args: argparse.Namespace) -> str:
+    if args.command in {"discover", "campaign-discover"}:
+        return "Autonomous hypothesis discovery"
+    return getattr(args, "idea", "Saved research proposal")
+
+
+def _failed_research_report(
+    args: argparse.Namespace,
+    error: Exception,
+    *,
+    phase: str,
+) -> ResearchReport:
+    now = datetime.now(timezone.utc)
+    return ResearchReport(
+        run=ResearchRun(
+            idea=_command_idea(args),
+            model=getattr(args, "model", None),
+            status=RunStatus.FAILED,
+            error=str(error),
+            updated_at=now,
+        ),
+        failure_phase=phase,
+        error_type=type(error).__name__,
+        partial=True,
+    )
+
+
+def _failed_campaign_report(
+    args: argparse.Namespace,
+    error: Exception,
+    *,
+    phase: str,
+) -> CampaignReport:
+    now = datetime.now(timezone.utc)
+    return CampaignReport(
+        campaign=ResearchCampaign(
+            idea=_command_idea(args),
+            model=getattr(args, "model", None),
+            status=CampaignStatus.FAILED,
+            batch_size=args.batch_size,
+            max_rounds=args.max_rounds,
+            max_total_simulations=args.max_total_simulations,
+            stop_after_stalled_rounds=args.stop_after_stalled_rounds,
+            confirmation_rounds=args.confirmation_rounds,
+            stop_reason="campaign execution failed",
+            error=str(error),
+            updated_at=now,
+        ),
+        failure_phase=phase,
+        error_type=type(error).__name__,
+        partial=True,
+    )
+
+
+def _ensure_failed_research_report(
+    report: ResearchReport,
+    error: Exception,
+    *,
+    phase: str,
+) -> ResearchReport:
+    report.run.status = RunStatus.FAILED
+    report.run.error = str(error)
+    report.run.updated_at = datetime.now(timezone.utc)
+    report.failure_phase = report.failure_phase or phase
+    report.error_type = report.error_type or type(error).__name__
+    report.partial = True
+    return report
 
 
 def main() -> int:
@@ -359,7 +449,6 @@ def main() -> int:
         print(json.dumps(output, indent=2))
         return 0
 
-    config = _config(args)
     if (
         args.command in {
             "research",
@@ -369,26 +458,48 @@ def main() -> int:
         }
         and not agent_api_key_available()
     ):
-        print(
-            "Research run failed: ALPHA_AGENT_API_KEY or OPENAI_API_KEY "
-            "is required for manager-agent planning"
+        error = RuntimeError(
+            "ALPHA_AGENT_API_KEY or OPENAI_API_KEY is required for "
+            "manager-agent planning"
         )
-        return 1
-    catalog.session = _session(args.offline)
-    orchestrator = AlphaResearchOrchestrator(
-        catalog=catalog,
-        repository=repository_from_env(),
-        config=config,
-        policy=SimulationPolicy(
-            max_candidates_per_run=getattr(
+        if args.command in {"campaign", "campaign-discover"}:
+            failure_report = _failed_campaign_report(
                 args,
-                "max_candidates",
-                getattr(args, "batch_size", 8),
+                error,
+                phase="preflight",
             )
-        ),
-        model=getattr(args, "model", None),
-    )
+            failure_path = _write_campaign_report(
+                failure_report,
+                args.output,
+            )
+        else:
+            failure_report = _failed_research_report(
+                args,
+                error,
+                phase="preflight",
+            )
+            failure_path = _write_report(failure_report, args.output)
+        print(f"Research run failed: {error}")
+        print(f"Report: {failure_path.resolve()}")
+        return 1
+
+    orchestrator: AlphaResearchOrchestrator | None = None
     try:
+        config = _config(args)
+        catalog.session = _session(args.offline)
+        orchestrator = AlphaResearchOrchestrator(
+            catalog=catalog,
+            repository=repository_from_env(),
+            config=config,
+            policy=SimulationPolicy.from_env(
+                max_candidates_per_run=getattr(
+                    args,
+                    "max_candidates",
+                    getattr(args, "batch_size", 8),
+                )
+            ),
+            model=getattr(args, "model", None),
+        )
         if args.command == "research":
             report = orchestrator.plan_and_run(args.idea, simulate=args.simulate)
         elif args.command == "discover":
@@ -423,12 +534,24 @@ def main() -> int:
                 f"{campaign_report.campaign.rounds_completed}"
             )
             print(
+                "Current iteration: "
+                f"{campaign_report.current_iteration}"
+            )
+            print(
                 "Simulations: "
                 f"{campaign_report.campaign.simulations_used}"
             )
             print(
+                "Planning rounds skipped: "
+                f"{len(campaign_report.planning_failures)}"
+            )
+            print(
                 "Best candidate: "
                 f"{campaign_report.campaign.best_candidate_id or 'none'}"
+            )
+            print(
+                "Stop reason: "
+                f"{campaign_report.campaign.stop_reason or 'none'}"
             )
             print(f"Report: {campaign_path.resolve()}")
             return 0
@@ -442,7 +565,58 @@ def main() -> int:
                 simulate=args.simulate,
             )
     except Exception as exc:
+        if args.command in {"campaign", "campaign-discover"}:
+            failure_report = (
+                orchestrator.last_campaign_report
+                if orchestrator is not None
+                else None
+            )
+            if failure_report is None:
+                failure_report = _failed_campaign_report(
+                    args,
+                    exc,
+                    phase="setup",
+                )
+            else:
+                failure_report.campaign.status = CampaignStatus.FAILED
+                failure_report.campaign.error = str(exc)
+                failure_report.campaign.updated_at = datetime.now(timezone.utc)
+                failure_report.campaign.stop_reason = (
+                    failure_report.campaign.stop_reason
+                    or "campaign execution failed"
+                )
+                failure_report.failure_phase = (
+                    failure_report.failure_phase or "campaign"
+                )
+                failure_report.error_type = (
+                    failure_report.error_type or type(exc).__name__
+                )
+                failure_report.partial = True
+            failure_path = _write_campaign_report(
+                failure_report,
+                args.output,
+            )
+        else:
+            failure_report = (
+                orchestrator.last_report
+                if orchestrator is not None
+                else None
+            )
+            if failure_report is None:
+                failure_report = _failed_research_report(
+                    args,
+                    exc,
+                    phase="setup",
+                )
+            else:
+                failure_report = _ensure_failed_research_report(
+                    failure_report,
+                    exc,
+                    phase="execution",
+                )
+            failure_path = _write_report(failure_report, args.output)
         print(f"Research run failed: {exc}")
+        print(f"Report: {failure_path.resolve()}")
         return 1
 
     report_path = _write_report(report, args.output)

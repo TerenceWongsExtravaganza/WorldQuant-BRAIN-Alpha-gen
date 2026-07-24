@@ -69,6 +69,12 @@ class AgentModelConfigTests(unittest.TestCase):
             settings.extra_args,
             {"response_format": {"type": "json_object"}},
         )
+        finalizer_settings = config.build_finalizer_model_settings()
+        self.assertEqual(
+            finalizer_settings.extra_body,
+            {"thinking": {"type": "disabled"}},
+        )
+        self.assertIsNone(finalizer_settings.extra_args)
 
     def test_output_controls_can_be_overridden(self):
         with patch.dict(
@@ -121,6 +127,12 @@ class AgentModelConfigTests(unittest.TestCase):
             config.build_model_settings().extra_body,
             {"thinking": {"type": "enabled"}},
         )
+        finalizer_settings = config.build_finalizer_model_settings()
+        self.assertEqual(
+            finalizer_settings.extra_body,
+            {"thinking": {"type": "disabled"}},
+        )
+        self.assertIsNone(finalizer_settings.extra_args)
 
     def test_provider_thinking_can_be_disabled_with_boolean_alias(self):
         with patch.dict(

@@ -1,6 +1,6 @@
 # Handoff: WorldQuant BRAIN alpha automation
 
-Last updated: 2026-07-23  
+Last updated: 2026-07-24  
 Workspace: `/Users/SIPSS0592/Documents/ACE API [Gold]`
 
 ## Objective
@@ -35,6 +35,16 @@ Custom-provider tracing defaults off. Research-memory embeddings use the
 private Supabase `research-embed` function and `gte-small`.
 Provider-invented placeholder IDs are replaced with code-owned UUIDs, and
 candidate lineage is relinked before the first database write.
+
+Online planning now pulls the complete account-visible BRAIN simulation
+settings schema rather than only the current universe and neutralization. The
+planner may select an account-allowed instrument/region/delay/universe context
+that fits the hypothesis, retrieves datasets and fields in that same context,
+and combines scorecards across all tunable settings with API choices and
+numeric limits. Execution validates every recommended profile against the live
+account response before persistence or simulation. Offline planning retains
+the CLI structural context. Campaigns freeze the selected structural context
+after round one while still allowing controlled one-setting alternatives.
 
 A live BRAIN simulation completed successfully:
 
@@ -457,7 +467,7 @@ Last full test command:
 Result:
 
 ```text
-54 tests passed
+74 tests passed
 ```
 
 The CLI also supports one-shot autonomous research discovery with no

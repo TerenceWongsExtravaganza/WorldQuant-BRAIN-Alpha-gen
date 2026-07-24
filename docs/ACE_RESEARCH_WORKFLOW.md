@@ -243,7 +243,10 @@ results arrive merely to improve an area's statistics.
 
 ### Step 5: Recommend simulation settings
 
-The planner retrieves the account-enabled neutralizations and setting
+For online runs, the planner retrieves the connected account's current
+`OPTIONS /simulations` schema. This includes allowed
+instrument/region/delay/universe contexts, context-specific neutralizations,
+choice values, and numeric constraints. The planner also retrieves setting
 scorecards for the hypothesis's likely research domain or mechanism.
 
 The recommendation contains:
@@ -254,11 +257,17 @@ The recommendation contains:
 - A mechanism-based rationale.
 - At most two controlled alternatives.
 
-Instrument type, region, universe, delay, test period, and unit handling remain
-fixed. An alternative may change exactly one of neutralization, decay,
-truncation, pasteurization, NaN handling, or max trade. It must use the
-identical expression as a baseline candidate so the setting effect is
-identifiable.
+The first round may choose a different account-allowed structural context when
+it better fits the hypothesis and available data. Dataset and field retrieval
+then runs in that selected context. The execution gate independently verifies
+every choice and numeric range against the account response. If that response
+is unavailable, structural settings remain fixed to the CLI configuration.
+
+Within a recommendation, and after the first round of a campaign, instrument
+type, region, universe, delay, test period, and unit handling remain fixed. An
+alternative may change exactly one of neutralization, decay, truncation,
+pasteurization, NaN handling, or max trade. It must use the identical expression
+as a baseline candidate so the setting effect is identifiable.
 
 When fewer than five comparable hypotheses exist, the system retains an
 `insufficient` label and does not claim a setting is historically superior.
@@ -646,7 +655,7 @@ As of 2026-07-23:
 - The planner reads post-action lessons, searches prior research, retrieves
   area and setting scorecards, and verifies account setting choices before
   generating a proposal.
-- The complete automated test suite passes: 54 tests.
+- The complete automated test suite passes: 74 tests.
 - Two live simulation attempts produced the same alpha `vRveEr7Q`; both
   completed, but the research decision remained `REJECTED`.
 - The latest run is normalized in Supabase with 26 checks, 11 yearly records,
@@ -690,6 +699,16 @@ Outstanding operational work:
 | `alpha_orchestrator/research_memory.py` | Canonical memory content and embeddings |
 | `alpha_orchestrator/cli.py` | User commands |
 | `research_runs/` | Local reports and append-only fallback events |
+
+Every terminal research or campaign command writes a JSON report whether it
+completes or fails. Failure reports retain the last known state and identify
+`failure_phase`, `error_type`, and `partial`; `report_generated_at` records when
+the terminal snapshot was atomically written. Planning failures therefore
+remain auditable even when no proposal was produced, while compilation or
+simulation failures retain all work completed before the exception.
+Campaign reports also expose top-level `current_iteration`, the last round
+whose planning was attempted. This can be greater than
+`campaign.rounds_completed` when a round is skipped or fails.
 
 ## How to interpret the output
 

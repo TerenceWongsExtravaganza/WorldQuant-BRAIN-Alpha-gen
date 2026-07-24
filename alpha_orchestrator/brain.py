@@ -82,7 +82,7 @@ class BrainExecutor:
         policy: SimulationPolicy | None = None,
     ) -> None:
         self.session = session
-        self.policy = policy or SimulationPolicy()
+        self.policy = policy or SimulationPolicy.from_env()
         self.compiler = compiler
         self.budget = SimulationBudget(self.policy)
         self._seen_hashes: set[str] = set()

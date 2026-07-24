@@ -155,6 +155,25 @@ class AgentModelConfig:
             max_tokens=self.max_output_tokens,
         )
 
+    def build_finalizer_model_settings(self) -> Any:
+        """Use a provider-neutral, tool-free mode for compact JSON recovery."""
+
+        from agents import ModelSettings
+
+        is_deepseek = bool(
+            self.base_url and "deepseek.com" in self.base_url.lower()
+        )
+        extra_body = (
+            {"thinking": {"type": "disabled"}}
+            if self.thinking is not None or is_deepseek
+            else None
+        )
+        return ModelSettings(
+            extra_body=extra_body,
+            extra_args=None,
+            max_tokens=self.max_output_tokens,
+        )
+
     def build_model(self) -> Any:
         from openai import AsyncOpenAI
         from agents import OpenAIChatCompletionsModel, OpenAIResponsesModel

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import os
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from time import monotonic
+from typing import Any, Callable
 from uuid import uuid4
 
 from .brain import BrainExecutor, DeterministicEvaluator
@@ -27,6 +31,8 @@ from .models import (
     ResearchRun,
     RunStatus,
     SimulationPolicy,
+    STRUCTURAL_SETTING_FIELDS,
+    TUNABLE_SETTING_FIELDS,
     settings_fingerprint,
     structural_settings_signature,
 )
@@ -36,6 +42,7 @@ from .progress import (
     ResearchProgressNotifier,
 )
 
+logger = logging.getLogger(__name__)
 
 POST_ACTION_REVIEW_PATH = (
     Path(__file__).resolve().parents[1] / "docs" / "POST_ACTION_REVIEW.md"
@@ -70,6 +77,444 @@ object. Do not call any tool, use Markdown fences, explain the response, or
 omit required fields. Preserve the research conclusions and use the
 ResearchProposal schema in your instructions.
 """.strip()
+
+CANDIDATE_DIVERSITY_INSTRUCTIONS = """
+Candidate diversity and uniqueness rules:
+- Candidate identity is the compiled FASTEXPR plus the complete simulation
+  settings. Every such pair must be unique within the proposal.
+- Use exactly one baseline candidate for each expression. That single baseline
+  may anchor multiple declared one-setting alternatives; never repeat the
+  baseline once per alternative.
+- Different names, rationales, parent IDs, or variation labels do not make two
+  otherwise identical candidates distinct.
+- Prefer different economic measurements of the same hypothesis: alternative
+  fields or datasets for the same concept, complementary constructions, or
+  transformations that test materially different facets of the mechanism.
+- Do not fill the budget with nearby lookbacks, cosmetic operator changes, or
+  repeated ranks. Include at most one window-only robustness variant, and only
+  when its horizon has an explicit economic rationale.
+- Before submitting, self-audit the canonical expression tree and complete
+  settings of every candidate and remove exact duplicates.
+""".strip()
+
+PLANNING_EXHAUSTED_SENTINEL = "__ALPHA_PLANNING_EXHAUSTED__"
+SIMULATION_SETTING_FIELDS = (
+    *STRUCTURAL_SETTING_FIELDS,
+    *TUNABLE_SETTING_FIELDS,
+)
+
+
+def _same_setting_value(left: Any, right: Any) -> bool:
+    """Compare API setting values without confusing numbers and identifiers."""
+
+    if isinstance(left, str) or isinstance(right, str):
+        return str(left).strip().upper() == str(right).strip().upper()
+    return left == right
+
+
+def _validate_simulation_settings(
+    settings: BrainConfig,
+    account_options: dict[str, Any],
+    *,
+    fallback_config: BrainConfig,
+) -> None:
+    """Reject settings not exposed by the connected BRAIN account."""
+
+    contexts = account_options.get("contexts") or []
+    if contexts:
+        context = next(
+            (
+                item
+                for item in contexts
+                if _same_setting_value(
+                    item.get("instrument_type"),
+                    settings.instrument_type,
+                )
+                and _same_setting_value(item.get("region"), settings.region)
+                and _same_setting_value(item.get("delay"), settings.delay)
+            ),
+            None,
+        )
+        if context is None:
+            raise ValueError(
+                "unsupported account simulation context: "
+                f"{settings.instrument_type}/{settings.region}/delay={settings.delay}"
+            )
+        universes = context.get("universes") or []
+        if universes and not any(
+            _same_setting_value(value, settings.universe)
+            for value in universes
+        ):
+            raise ValueError(
+                f"unsupported universe {settings.universe!r} for "
+                f"{settings.instrument_type}/{settings.region}/delay={settings.delay}"
+            )
+        neutralizations = context.get("neutralizations") or []
+        if neutralizations and not any(
+            _same_setting_value(value, settings.neutralization)
+            for value in neutralizations
+        ):
+            raise ValueError(
+                f"unsupported neutralization {settings.neutralization!r} for "
+                f"{settings.instrument_type}/{settings.region}/delay={settings.delay}"
+            )
+    elif structural_settings_signature(settings) != structural_settings_signature(
+        fallback_config
+    ):
+        raise ValueError(
+            "account setting contexts are unavailable; keep instrument type, "
+            "region, universe, delay, test period, and unit handling aligned "
+            "with the run configuration"
+        )
+
+    constraints = account_options.get("constraints") or {}
+    for field_name in SIMULATION_SETTING_FIELDS:
+        constraint = constraints.get(field_name) or {}
+        value = getattr(settings, field_name)
+        choices = constraint.get("choices") or []
+        if choices and not any(
+            _same_setting_value(choice, value) for choice in choices
+        ):
+            raise ValueError(
+                f"unsupported account setting {field_name}={value!r}; "
+                f"allowed values: {choices}"
+            )
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            minimum = constraint.get("minimum")
+            maximum = constraint.get("maximum")
+            if minimum is not None and value < float(minimum):
+                raise ValueError(
+                    f"{field_name}={value} is below the account minimum {minimum}"
+                )
+            if maximum is not None and value > float(maximum):
+                raise ValueError(
+                    f"{field_name}={value} exceeds the account maximum {maximum}"
+                )
+
+
+def _with_structural_settings(
+    settings: BrainConfig,
+    source: BrainConfig,
+) -> BrainConfig:
+    return settings.model_copy(
+        update={
+            field_name: getattr(source, field_name)
+            for field_name in STRUCTURAL_SETTING_FIELDS
+        }
+    )
+
+
+def _bounded_environment_integer(
+    name: str,
+    default: int,
+    *,
+    minimum: int = 1,
+    maximum: int,
+) -> int:
+    raw_value = os.environ.get(name, "").strip()
+    if not raw_value:
+        return default
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if not minimum <= value <= maximum:
+        raise ValueError(
+            f"{name} must be between {minimum} and {maximum}"
+        )
+    return value
+
+
+@dataclass(frozen=True)
+class PlannerLimits:
+    """Bounded planning budgets loaded once for a proposal attempt."""
+
+    max_turns: int = 30
+    exploration_turns: int = 16
+    finalization_attempts: int = 2
+    timeout_seconds: int = 900
+    max_dataset_searches: int = 4
+    max_field_fetches: int = 4
+    max_vector_searches: int = 3
+    max_operator_searches: int = 3
+    max_setting_scorecards: int = 3
+    max_distinct_datasets: int = 3
+
+    @classmethod
+    def from_env(cls) -> "PlannerLimits":
+        max_turns = _bounded_environment_integer(
+            "ALPHA_AGENT_MAX_TURNS", 30, minimum=8, maximum=60
+        )
+        finalization_attempts = _bounded_environment_integer(
+            "ALPHA_AGENT_FINALIZATION_ATTEMPTS",
+            2,
+            maximum=4,
+        )
+        exploration_turns = _bounded_environment_integer(
+            "ALPHA_AGENT_EXPLORATION_TURNS",
+            16,
+            minimum=4,
+            maximum=50,
+        )
+        if exploration_turns + finalization_attempts > max_turns:
+            raise ValueError(
+                "ALPHA_AGENT_EXPLORATION_TURNS plus "
+                "ALPHA_AGENT_FINALIZATION_ATTEMPTS cannot exceed "
+                "ALPHA_AGENT_MAX_TURNS"
+            )
+        return cls(
+            max_turns=max_turns,
+            exploration_turns=exploration_turns,
+            finalization_attempts=finalization_attempts,
+            timeout_seconds=_bounded_environment_integer(
+                "ALPHA_AGENT_PLANNING_TIMEOUT_SECONDS",
+                900,
+                minimum=30,
+                maximum=7200,
+            ),
+            max_dataset_searches=_bounded_environment_integer(
+                "ALPHA_AGENT_MAX_DATASET_SEARCHES", 4, maximum=20
+            ),
+            max_field_fetches=_bounded_environment_integer(
+                "ALPHA_AGENT_MAX_FIELD_FETCHES", 4, maximum=20
+            ),
+            max_vector_searches=_bounded_environment_integer(
+                "ALPHA_AGENT_MAX_VECTOR_SEARCHES", 3, maximum=20
+            ),
+            max_operator_searches=_bounded_environment_integer(
+                "ALPHA_AGENT_MAX_OPERATOR_SEARCHES", 3, maximum=20
+            ),
+            max_setting_scorecards=_bounded_environment_integer(
+                "ALPHA_AGENT_MAX_SETTING_SCORECARDS", 3, maximum=20
+            ),
+            max_distinct_datasets=_bounded_environment_integer(
+                "ALPHA_AGENT_MAX_DISTINCT_DATASETS", 3, maximum=10
+            ),
+        )
+
+
+@dataclass
+class PlanningEvidenceLedger:
+    """Cache tool results and retain compact evidence for recovery."""
+
+    calls: dict[str, int] = field(default_factory=dict)
+    requests: dict[str, int] = field(default_factory=dict)
+    cache_hits: int = 0
+    exhausted_tools: set[str] = field(default_factory=set)
+    distinct_datasets: set[str] = field(default_factory=set)
+    entries: list[dict[str, Any]] = field(default_factory=list)
+    cache: dict[str, str] = field(default_factory=dict)
+
+    @staticmethod
+    def _cache_key(tool_name: str, arguments: dict[str, Any]) -> str:
+        normalized = json.dumps(
+            arguments,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).lower()
+        return f"{tool_name}:{normalized}"
+
+    def request(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        limit: int,
+        loader: Callable[[], Any],
+    ) -> str:
+        self.requests[tool_name] = self.requests.get(tool_name, 0) + 1
+        cache_key = self._cache_key(tool_name, arguments)
+        if cache_key in self.cache:
+            self.cache_hits += 1
+            return self.cache[cache_key]
+        used = self.calls.get(tool_name, 0)
+        if used >= limit:
+            self.exhausted_tools.add(tool_name)
+            return json.dumps(
+                {
+                    "status": "budget_exhausted",
+                    "tool": tool_name,
+                    "limit": limit,
+                    "instruction": (
+                        "Use the evidence already collected and finalize the "
+                        "proposal now."
+                    ),
+                }
+            )
+        self.calls[tool_name] = used + 1
+        try:
+            value = loader()
+            rendered = (
+                value
+                if isinstance(value, str)
+                else json.dumps(value, allow_nan=False, default=str)
+            )
+        except Exception as exc:
+            rendered = json.dumps(
+                {
+                    "status": "error",
+                    "tool": tool_name,
+                    "error": str(exc),
+                    "instruction": (
+                        "Continue with other available evidence; do not repeat "
+                        "the identical request."
+                    ),
+                }
+            )
+        self.cache[cache_key] = rendered
+        self.entries.append(
+            {
+                "tool": tool_name,
+                "arguments": arguments,
+                "result": rendered[:8000],
+            }
+        )
+        return rendered
+
+    def dataset_field_request(
+        self,
+        dataset_id: str,
+        arguments: dict[str, Any],
+        *,
+        limit: int,
+        max_distinct_datasets: int,
+        loader: Callable[[], Any],
+    ) -> str:
+        cache_key = self._cache_key("get_dataset_fields", arguments)
+        if cache_key in self.cache:
+            self.requests["get_dataset_fields"] = (
+                self.requests.get("get_dataset_fields", 0) + 1
+            )
+            self.cache_hits += 1
+            return self.cache[cache_key]
+        if (
+            dataset_id not in self.distinct_datasets
+            and len(self.distinct_datasets) >= max_distinct_datasets
+        ):
+            self.requests["get_dataset_fields"] = (
+                self.requests.get("get_dataset_fields", 0) + 1
+            )
+            self.exhausted_tools.add("get_dataset_fields")
+            return json.dumps(
+                {
+                    "status": "budget_exhausted",
+                    "tool": "get_dataset_fields",
+                    "reason": "distinct_dataset_limit",
+                    "limit": max_distinct_datasets,
+                    "instruction": (
+                        "Use fields from datasets already inspected and "
+                        "finalize the proposal."
+                    ),
+                }
+            )
+        self.distinct_datasets.add(dataset_id)
+        return self.request(
+            "get_dataset_fields",
+            arguments,
+            limit=limit,
+            loader=loader,
+        )
+
+    def render(self, *, max_characters: int = 60000) -> str:
+        text = json.dumps(self.entries, allow_nan=False, default=str)
+        if len(text) <= max_characters:
+            return text
+        return text[:max_characters] + (
+            "\n[Evidence ledger truncated; use the retained entries.]"
+        )
+
+    def diagnostics(self) -> dict[str, Any]:
+        return {
+            "tool_calls": dict(sorted(self.calls.items())),
+            "tool_requests": dict(sorted(self.requests.items())),
+            "cache_hits": self.cache_hits,
+            "unique_datasets": len(self.distinct_datasets),
+            "budget_exhausted_tools": sorted(self.exhausted_tools),
+        }
+
+
+class PlanningExhaustedError(RuntimeError):
+    """Planning could not produce a valid proposal within bounded resources."""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        diagnostics: dict[str, Any],
+        evidence_context: str,
+    ) -> None:
+        self.reason = reason
+        self.diagnostics = diagnostics
+        self.evidence_context = evidence_context
+        super().__init__(
+            f"{reason}. Planner diagnostics: "
+            + json.dumps(diagnostics, sort_keys=True)
+        )
+
+
+def _run_agent_with_timeout(
+    runner: Any,
+    agent: Any,
+    *,
+    input: Any,
+    max_turns: int,
+    run_config: Any,
+    timeout_seconds: float,
+    error_handlers: Any = None,
+) -> Any:
+    """Run the async SDK with a real wall-clock deadline from synchronous CLI."""
+
+    async def execute() -> Any:
+        return await asyncio.wait_for(
+            runner.run(
+                agent,
+                input=input,
+                max_turns=max_turns,
+                run_config=run_config,
+                error_handlers=error_handlers,
+            ),
+            timeout=timeout_seconds,
+        )
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(execute())
+    raise RuntimeError(
+        "synchronous planner cannot run inside an active asyncio event loop"
+    )
+
+
+def _planning_memory_query(idea: str | None) -> str:
+    """Keep mandatory semantic retrieval focused and within embedding limits."""
+
+    if not idea:
+        return (
+            "underexplored viable equity alpha research with measured outcomes"
+        )
+    marker = "\n\nRoot hypothesis:\n"
+    if marker in idea:
+        hypothesis_text = idea.split(marker, 1)[1].split(
+            "\n\nBest candidate ID:", 1
+        )[0]
+        try:
+            hypothesis = json.loads(hypothesis_text)
+        except (json.JSONDecodeError, TypeError):
+            hypothesis = None
+        if isinstance(hypothesis, dict):
+            terms = [
+                hypothesis.get("title"),
+                *(hypothesis.get("research_domains") or []),
+                *(hypothesis.get("mechanisms") or []),
+                *(hypothesis.get("data_concepts") or []),
+            ]
+            focused = " ".join(
+                str(term).strip() for term in terms if str(term).strip()
+            )
+            if focused:
+                return focused[:1000]
+    return " ".join(idea.split())[:1000]
 
 
 def load_post_action_review() -> str:
@@ -227,7 +672,7 @@ def build_json_proposal_finalizer(
 ) -> Any:
     """Build a tool-free finalizer for restricted compatible providers."""
 
-    from agents import Agent
+    from agents import Agent, ModelSettings
 
     schema = json.dumps(
         ResearchProposal.model_json_schema(),
@@ -252,7 +697,7 @@ def build_json_proposal_finalizer(
             + schema
         ),
         model=model,
-        model_settings=model_settings,
+        model_settings=model_settings or ModelSettings(),
         tools=[],
         output_type=None,
     )
@@ -367,54 +812,161 @@ class AlphaResearchPlanner:
             or "gpt-5-mini"
         )
         self.candidate_budget = candidate_budget
+        self.last_diagnostics: dict[str, Any] = {}
 
-    def plan(self, idea: str | None = None) -> ResearchProposal:
+    def plan(
+        self,
+        idea: str | None = None,
+        *,
+        recovery_evidence: str | None = None,
+    ) -> ResearchProposal:
         from agents import Agent, RunConfig, Runner, function_tool
 
         autonomous = idea is None
         provider = AgentModelConfig.from_env(self.model)
+        limits = PlannerLimits.from_env()
+        started_at = monotonic()
+        deadline = started_at + limits.timeout_seconds
         catalog = self.catalog
         repository = self.repository
         config = self.config
         submitted_proposals: list[ResearchProposal] = []
+        ledger = PlanningEvidenceLedger()
+        max_turns_exceeded = False
+        finalization_attempts = 0
 
-        @function_tool
-        def read_research_lessons() -> str:
-            """Read the fixed post-action review and recurring pitfall register."""
+        def remaining_seconds() -> float:
+            return max(0.0, deadline - monotonic())
 
-            return load_post_action_review()
-
-        @function_tool
-        def get_account_setting_options() -> str:
-            """Retrieve account-enabled neutralizations for this BRAIN context."""
-
-            records = catalog.get_setting_options(config)
-            if not records:
-                return json.dumps(
-                    {
-                        "status": "unavailable_offline",
-                        "initial_settings": config.model_dump(mode="json"),
-                    }
-                )
-            return json.dumps(
+        lessons = ledger.request(
+            "read_research_lessons",
+            {},
+            limit=1,
+            loader=load_post_action_review,
+        )
+        account_settings_error: str | None = None
+        try:
+            live_account_options = catalog.get_setting_options(config)
+        except Exception as exc:
+            live_account_options = {}
+            account_settings_error = str(exc)
+            logger.warning(
+                "Could not preload BRAIN simulation setting options: %s",
+                exc,
+            )
+        account_settings = ledger.request(
+            "get_account_setting_options",
+            {},
+            limit=1,
+            loader=lambda: (
                 {
                     "status": "available",
                     "initial_settings": config.model_dump(mode="json"),
-                    **records,
+                    **live_account_options,
+                }
+                if live_account_options
+                else {
+                    "status": "unavailable_offline",
+                    "initial_settings": config.model_dump(mode="json"),
+                    "error": account_settings_error,
+                }
+            ),
+        )
+        area_scorecards = {
+            dimension: ledger.request(
+                "get_research_area_scorecards",
+                {"dimension": dimension, "limit": 20},
+                limit=3,
+                loader=lambda dimension=dimension: (
+                    repository.get_research_area_scorecards(
+                        dimension=dimension,
+                        region=config.region,
+                        limit=20,
+                    )
+                ),
+            )
+            for dimension in ("research_domain", "mechanism", "catalyst")
+        }
+        prior_research_query = _planning_memory_query(idea)
+        prior_research = ledger.request(
+            "search_prior_research",
+            {"query": prior_research_query, "limit": 10},
+            limit=limits.max_vector_searches,
+            loader=lambda: repository.search_research_memory(
+                prior_research_query,
+                config=config,
+                limit=10,
+            ),
+        )
+        preloaded_evidence = json.dumps(
+            {
+                "post_action_lessons": lessons,
+                "account_setting_options": account_settings,
+                "area_scorecards": area_scorecards,
+                "closest_prior_research": prior_research,
+            },
+            allow_nan=False,
+        )
+
+        def planning_config(
+            instrument_type: str | None,
+            region: str | None,
+            universe: str | None,
+            delay: int | None,
+        ) -> BrainConfig:
+            selected = config.model_copy(
+                update={
+                    key: value
+                    for key, value in {
+                        "instrument_type": instrument_type,
+                        "region": region,
+                        "universe": universe,
+                        "delay": delay,
+                    }.items()
+                    if value is not None
                 }
             )
+            _validate_simulation_settings(
+                selected,
+                live_account_options,
+                fallback_config=config,
+            )
+            return selected
 
         @function_tool
-        def search_datasets(query: str, limit: int = 10) -> str:
-            """Search available datasets by economic or data concept."""
+        def search_datasets(
+            query: str,
+            limit: int = 10,
+            instrument_type: str | None = None,
+            region: str | None = None,
+            universe: str | None = None,
+            delay: int | None = None,
+        ) -> str:
+            """Search datasets in an account-allowed simulation context."""
 
-            records = catalog.search_datasets(
-                query,
-                config=config,
-                limit=min(max(limit, 1), 20),
+            bounded_limit = min(max(limit, 1), 20)
+            selected_config = planning_config(
+                instrument_type,
+                region,
+                universe,
+                delay,
             )
-            return json.dumps(
-                [record.model_dump(mode="json") for record in records]
+            return ledger.request(
+                "search_datasets",
+                {
+                    "query": query,
+                    "limit": bounded_limit,
+                    "context": selected_config.model_dump(mode="json"),
+                },
+                limit=limits.max_dataset_searches,
+                loader=lambda: [
+                    record.model_dump(mode="json")
+                    for record in catalog.search_datasets(
+                        query,
+                        config=selected_config,
+                        limit=bounded_limit,
+                    )
+                ],
             )
 
         @function_tool
@@ -422,18 +974,44 @@ class AlphaResearchPlanner:
             dataset_id: str,
             query: str,
             limit: int = 30,
+            instrument_type: str | None = None,
+            region: str | None = None,
+            universe: str | None = None,
+            delay: int | None = None,
         ) -> str:
-            """Fetch/cache a dataset and search compatible fields within it."""
+            """Fetch/search fields in an account-allowed simulation context."""
 
-            catalog.ensure_dataset_fields(dataset_id, config)
-            records = catalog.search_fields(
-                query,
-                config=config,
-                dataset_ids=[dataset_id],
-                limit=min(max(limit, 1), 50),
+            bounded_limit = min(max(limit, 1), 20)
+            selected_config = planning_config(
+                instrument_type,
+                region,
+                universe,
+                delay,
             )
-            return json.dumps(
-                [record.model_dump(mode="json") for record in records]
+
+            def load_fields() -> list[dict[str, Any]]:
+                catalog.ensure_dataset_fields(dataset_id, selected_config)
+                return [
+                    record.model_dump(mode="json")
+                    for record in catalog.search_fields(
+                        query,
+                        config=selected_config,
+                        dataset_ids=[dataset_id],
+                        limit=bounded_limit,
+                    )
+                ]
+
+            return ledger.dataset_field_request(
+                dataset_id,
+                {
+                    "dataset_id": dataset_id,
+                    "query": query,
+                    "limit": bounded_limit,
+                    "context": selected_config.model_dump(mode="json"),
+                },
+                limit=limits.max_field_fetches,
+                max_distinct_datasets=limits.max_distinct_datasets,
+                loader=load_fields,
             )
 
         @function_tool
@@ -444,58 +1022,106 @@ class AlphaResearchPlanner:
         ) -> str:
             """Search exact account-enabled REGULAR FASTEXPR operators."""
 
-            records = catalog.search_operators(
-                query,
-                scope="REGULAR",
-                categories=categories or None,
-                limit=min(max(limit, 1), 40),
-            )
-            return json.dumps(
-                [record.model_dump(mode="json") for record in records]
+            bounded_limit = min(max(limit, 1), 40)
+            normalized_categories = sorted(set(categories or []))
+            return ledger.request(
+                "search_operators",
+                {
+                    "query": query,
+                    "categories": normalized_categories,
+                    "limit": bounded_limit,
+                },
+                limit=limits.max_operator_searches,
+                loader=lambda: [
+                    record.model_dump(mode="json")
+                    for record in catalog.search_operators(
+                        query,
+                        scope="REGULAR",
+                        categories=normalized_categories or None,
+                        limit=bounded_limit,
+                    )
+                ],
             )
 
         @function_tool
         def search_prior_research(query: str, limit: int = 10) -> str:
             """Search prior hypotheses and outcomes by meaning and keywords."""
 
-            records = repository.search_research_memory(
-                query,
-                config=config,
-                limit=min(max(limit, 1), 20),
+            bounded_limit = min(max(limit, 1), 20)
+            return ledger.request(
+                "search_prior_research",
+                {"query": query, "limit": bounded_limit},
+                limit=limits.max_vector_searches,
+                loader=lambda: repository.search_research_memory(
+                    query,
+                    config=config,
+                    limit=bounded_limit,
+                ),
             )
-            return json.dumps(records)
-
-        @function_tool
-        def get_research_area_scorecards(
-            dimension: str = "research_domain",
-            limit: int = 20,
-        ) -> str:
-            """Compare viability, evidence, and crowding by research area."""
-
-            records = repository.get_research_area_scorecards(
-                dimension=dimension,
-                region=config.region,
-                limit=min(max(limit, 1), 40),
-            )
-            return json.dumps(records)
 
         @function_tool
         def get_simulation_setting_scorecards(
             context_dimension: str,
             context_term: str,
             setting_dimension: str = "neutralization",
+            region: str | None = None,
             limit: int = 30,
         ) -> str:
             """Compare setting evidence within a research domain or mechanism."""
 
-            records = repository.get_simulation_setting_scorecards(
-                context_dimension=context_dimension,
-                context_term=context_term,
-                setting_dimension=setting_dimension or None,
-                region=config.region,
-                limit=min(max(limit, 1), 50),
+            bounded_limit = min(max(limit, 1), 50)
+            selected_region = region or config.region
+            return ledger.request(
+                "get_simulation_setting_scorecards",
+                {
+                    "context_dimension": context_dimension,
+                    "context_term": context_term,
+                    "setting_dimension": setting_dimension,
+                    "region": selected_region,
+                    "limit": bounded_limit,
+                },
+                limit=limits.max_setting_scorecards,
+                loader=lambda: repository.get_simulation_setting_scorecards(
+                    context_dimension=context_dimension,
+                    context_term=context_term,
+                    setting_dimension=setting_dimension or None,
+                    region=selected_region,
+                    limit=bounded_limit,
+                ),
             )
-            return json.dumps(records)
+
+        @function_tool
+        def get_simulation_setting_bundle(
+            context_dimension: str,
+            context_term: str,
+            region: str | None = None,
+            limit: int = 30,
+        ) -> str:
+            """Get evidence for every tunable setting in one bounded request."""
+
+            bounded_limit = min(max(limit, 1), 50)
+            selected_region = region or config.region
+            dimensions = list(TUNABLE_SETTING_FIELDS)
+            return ledger.request(
+                "get_simulation_setting_bundle",
+                {
+                    "context_dimension": context_dimension,
+                    "context_term": context_term,
+                    "region": selected_region,
+                    "limit": bounded_limit,
+                },
+                limit=limits.max_setting_scorecards,
+                loader=lambda: {
+                    dimension: repository.get_simulation_setting_scorecards(
+                        context_dimension=context_dimension,
+                        context_term=context_term,
+                        setting_dimension=dimension,
+                        region=selected_region,
+                        limit=bounded_limit,
+                    )
+                    for dimension in dimensions
+                },
+            )
 
         @function_tool
         def submit_research_proposal(proposal: ResearchProposal) -> str:
@@ -532,18 +1158,19 @@ Maximum candidates: {self.candidate_budget}.
 
 {research_origin_instructions}
 
-Before proposing anything, call read_research_lessons and
-get_account_setting_options, then perform the research-memory and scorecard
-work described above. Apply relevant recurring lessons and use database
-results to identify prior overlap, evidence strength, and potentially
-underexplored areas. Form exactly one falsifiable economic hypothesis. Once
+The application has already loaded the post-action lessons, account setting
+options, area scorecards, and an initial semantic search of prior research into
+your input. Do not call tools to reload that evidence. Apply the relevant
+lessons and use the database results to identify prior overlap, evidence
+strength, and potentially underexplored areas. Form exactly one falsifiable
+economic hypothesis. Once
 its likely research domain and mechanism are known, call
-get_simulation_setting_scorecards for neutralization and inspect the available
-evidence for other tunable settings. Use those results to create an explicit
-SettingsRecommendation. Then use the catalog tools to ground the hypothesis in
-exact dataset IDs, field IDs, field types, and operator signatures. Never
-invent a field, operator, or account setting. Retrieve fields before using
-them.
+get_simulation_setting_bundle once for the strongest classification context.
+Use its evidence together with the complete account setting contexts and
+constraints to create an explicit SettingsRecommendation. Then use the catalog
+tools in the selected simulation context to ground the hypothesis in exact
+dataset IDs, field IDs, field types, and operator signatures. Never invent a
+field, operator, or account setting. Retrieve fields before using them.
 
 Classify the hypothesis before simulation using orthogonal controlled fields:
 - asset_classes: equities
@@ -558,21 +1185,30 @@ Classify the hypothesis before simulation using orthogonal controlled fields:
 Include a novelty_statement that names the closest retrieved research and
 explains the material difference. If no history exists, say so explicitly.
 
-Treat the supplied Configuration as the initial settings context. A settings
-recommendation must keep instrument_type, region, universe, delay, test_period,
-and unit_handling fixed. Choose neutralization, decay, truncation,
-pasteurization, nan_handling, and max_trade from evidence when enough comparable
-hypotheses exist. If evidence is insufficient, preserve the initial setting
-unless a clear mechanism-based rationale justifies a different baseline, and
-label the evidence "insufficient". Never claim that an unsupported setting is
-historically superior.
+Treat the supplied Configuration as the initial fallback, not a mandatory
+baseline. Select the hypothesis-fit baseline yourself from the exact
+account_setting_options: instrument_type/region/delay/universe must form one
+listed context, and every setting must satisfy its listed choices and numeric
+limits. Choose structural context based on where the hypothesis and required
+data make economic sense; choose neutralization, decay, truncation,
+pasteurization, nan_handling, and max_trade from comparable scorecard evidence
+when it is strong enough. If evidence is insufficient, use a clear
+mechanism-based rationale, prefer conservative values near the initial
+configuration, and label the evidence "insufficient". Never claim that an
+unsupported setting is historically superior. When catalog tools are called,
+pass the selected instrument_type, region, universe, and delay so retrieved
+fields match the recommendation.
 
 The SettingsRecommendation must contain a baseline, evidence label, evidence
 summary, and rationale. It may declare at most two controlled alternatives.
 Each alternative must change exactly one tunable setting. For every alternative
-candidate, include a baseline candidate with the identical expression so the
-setting effect is identifiable. Set settings_role and settings_rationale on
-every candidate. Do not create a settings sweep.
+candidate, the proposal must contain a baseline candidate with the identical
+expression so the setting effect is identifiable. Reuse one baseline candidate
+when multiple alternatives test that expression; never duplicate that baseline.
+Set settings_role and settings_rationale on every candidate. Do not create a
+settings sweep.
+
+{CANDIDATE_DIVERSITY_INSTRUCTIONS}
 
 Return a ResearchProposal. Build every expression as an ExpressionNode tree:
 - field: {{"kind":"field","field_id":"exact_id"}}
@@ -591,32 +1227,28 @@ so code can assign UUIDs; never invent placeholder IDs such as hyp-001. Include
 explicit falsification conditions.
 There is no alpha-submission tool and passing candidates still require human
 review.
+
+Exploration is strictly bounded. Inspect no more than three datasets and stop
+searching as soon as enough exact fields and operators exist for the candidate
+budget. Never repeat an equivalent tool request. If any tool returns
+budget_exhausted, use the evidence already collected and immediately call
+submit_research_proposal with a partial but valid proposal.
 """.strip()
 
         tools = [
-            read_research_lessons,
-            get_account_setting_options,
             search_prior_research,
-            get_research_area_scorecards,
             get_simulation_setting_scorecards,
+            get_simulation_setting_bundle,
             search_datasets,
             get_dataset_fields,
             search_operators,
+            submit_research_proposal,
         ]
-        output_type: type[ResearchProposal] | None = ResearchProposal
-        tool_use_behavior = "run_llm_again"
-        if not provider.structured_outputs_enabled:
-            instructions += (
-                "\n\nThis provider does not support response_format. After all "
-                "research and catalog calls are complete, call "
-                "submit_research_proposal exactly once with the complete final "
-                "ResearchProposal. Do not return the proposal as plain text."
-            )
-            tools.append(submit_research_proposal)
-            output_type = None
-            tool_use_behavior = {
-                "stop_at_tool_names": ["submit_research_proposal"]
-            }
+        instructions += (
+            "\n\nAfter all research and catalog calls are complete, call "
+            "submit_research_proposal exactly once with the complete final "
+            "ResearchProposal. Do not return the proposal as plain text."
+        )
 
         agent = Agent(
             name="Alpha Research Manager",
@@ -624,87 +1256,168 @@ review.
             model=provider.build_model(),
             model_settings=provider.build_model_settings(),
             tools=tools,
-            output_type=output_type,
-            tool_use_behavior=tool_use_behavior,
+            output_type=None,
+            tool_use_behavior={
+                "stop_at_tool_names": ["submit_research_proposal"]
+            },
         )
-        result = Runner.run_sync(
-            agent,
-            input=idea or AUTONOMOUS_DISCOVERY_PROMPT,
-            max_turns=20,
-            run_config=RunConfig(
-                tracing_disabled=not provider.tracing_enabled,
-            ),
+        planning_input = (
+            idea or AUTONOMOUS_DISCOVERY_PROMPT
+        ) + (
+            "\n\nApplication-preloaded planning evidence:\n"
+            + preloaded_evidence
         )
+        if recovery_evidence:
+            planning_input += (
+                "\n\nEvidence recovered from a previous bounded planning "
+                "attempt. Reuse it instead of repeating searches:\n"
+                + recovery_evidence[:60000]
+            )
+
+        def handle_max_turns(handler_input: Any) -> dict[str, Any]:
+            nonlocal max_turns_exceeded
+            max_turns_exceeded = True
+            return {
+                "final_output": PLANNING_EXHAUSTED_SENTINEL,
+                "include_in_history": False,
+            }
+
+        run_config = RunConfig(
+            tracing_disabled=not provider.tracing_enabled,
+        )
+        result = None
+        timed_out = False
+        try:
+            result = _run_agent_with_timeout(
+                Runner,
+                agent,
+                input=planning_input,
+                max_turns=limits.exploration_turns,
+                run_config=run_config,
+                timeout_seconds=remaining_seconds(),
+                error_handlers={"max_turns": handle_max_turns},
+            )
+        except TimeoutError:
+            timed_out = True
+
         if submitted_proposals:
+            self.last_diagnostics = {
+                **ledger.diagnostics(),
+                "turns_used": getattr(result, "_current_turn", None),
+                "max_turns_exceeded": max_turns_exceeded,
+                "timed_out": timed_out,
+                "finalization_attempts": finalization_attempts,
+                "elapsed_seconds": round(monotonic() - started_at, 3),
+            }
             return submitted_proposals[-1]
-        if not provider.structured_outputs_enabled:
+
+        if result is not None:
             recovered = proposal_from_unstructured_output(result.final_output)
             if recovered is not None:
+                self.last_diagnostics = {
+                    **ledger.diagnostics(),
+                    "turns_used": getattr(result, "_current_turn", None),
+                    "max_turns_exceeded": max_turns_exceeded,
+                    "timed_out": timed_out,
+                    "finalization_attempts": finalization_attempts,
+                    "elapsed_seconds": round(monotonic() - started_at, 3),
+                }
                 return recovered
 
-            finalization_input = result.to_input_list()
+        if result is not None:
+            recovery_input = result.to_input_list()
+        else:
+            recovery_input = [
+                {
+                    "role": "user",
+                    "content": (
+                        planning_input
+                        + "\n\nPlanning evidence ledger:\n"
+                        + ledger.render()
+                    ),
+                }
+            ]
+        finalizer = build_json_proposal_finalizer(
+            agent.model,
+            provider.build_finalizer_model_settings(),
+            candidate_limit=self.candidate_budget,
+        )
+        last_finalizer_output: Any = None
+        for attempt in range(limits.finalization_attempts):
+            remaining = remaining_seconds()
+            if remaining <= 0:
+                timed_out = True
+                break
+            request = (
+                JSON_PROPOSAL_FINALIZATION_REQUEST
+                if attempt == 0
+                else JSON_PROPOSAL_CORRECTION_REQUEST
+            )
+            finalization_input = list(recovery_input)
             finalization_input.append(
-                {
-                    "role": "user",
-                    "content": JSON_PROPOSAL_FINALIZATION_REQUEST,
-                }
+                {"role": "user", "content": request}
             )
-            finalizer = build_json_proposal_finalizer(
-                agent.model,
-                provider.build_model_settings(json_output=True),
-                candidate_limit=min(self.candidate_budget, 4),
-            )
-            finalization_result = Runner.run_sync(
-                finalizer,
-                input=finalization_input,
-                max_turns=1,
-                run_config=RunConfig(
-                    tracing_disabled=not provider.tracing_enabled,
-                ),
-            )
-            if submitted_proposals:
-                return submitted_proposals[-1]
+            try:
+                finalization_result = _run_agent_with_timeout(
+                    Runner,
+                    finalizer,
+                    input=finalization_input,
+                    max_turns=1,
+                    run_config=run_config,
+                    timeout_seconds=remaining,
+                )
+            except TimeoutError:
+                timed_out = True
+                break
+            finalization_attempts += 1
+            last_finalizer_output = finalization_result.final_output
             recovered = proposal_from_unstructured_output(
-                finalization_result.final_output
+                last_finalizer_output
             )
             if recovered is not None:
+                self.last_diagnostics = {
+                    **ledger.diagnostics(),
+                    "turns_used": getattr(result, "_current_turn", None),
+                    "max_turns_exceeded": max_turns_exceeded,
+                    "timed_out": timed_out,
+                    "finalization_attempts": finalization_attempts,
+                    "elapsed_seconds": round(monotonic() - started_at, 3),
+                }
                 return recovered
 
-            # Retry from the original research transcript. Carrying the
-            # malformed completion forward makes compatible providers repeat
-            # or continue the same truncated JSON.
-            correction_input = result.to_input_list()
-            correction_input.append(
-                {
-                    "role": "user",
-                    "content": JSON_PROPOSAL_CORRECTION_REQUEST,
-                }
+        self.last_diagnostics = {
+            **ledger.diagnostics(),
+            "turns_used": getattr(result, "_current_turn", None),
+            "max_turns_exceeded": max_turns_exceeded,
+            "timed_out": timed_out,
+            "finalization_attempts": finalization_attempts,
+            "elapsed_seconds": round(monotonic() - started_at, 3),
+        }
+        reason = (
+            "planning timed out before a valid ResearchProposal was finalized"
+            if timed_out
+            else (
+                "planning turn budget was exhausted and recovery did not "
+                "produce a valid ResearchProposal"
+                if max_turns_exceeded
+                else (
+                    "model provider did not submit or return valid "
+                    "ResearchProposal JSON after bounded finalization"
+                )
             )
-            correction_result = Runner.run_sync(
-                finalizer,
-                input=correction_input,
-                max_turns=1,
-                run_config=RunConfig(
-                    tracing_disabled=not provider.tracing_enabled,
-                ),
-            )
-            recovered = proposal_from_unstructured_output(
-                correction_result.final_output
-            )
-            if recovered is not None:
-                return recovered
-            raise RuntimeError(
-                "model provider did not submit or return valid "
-                "ResearchProposal JSON after two tool-free finalization "
-                "attempts. Last provider output: "
-                + _output_preview(correction_result.final_output)
+        )
+        if last_finalizer_output is not None:
+            reason += (
+                ". Last provider output: "
+                + _output_preview(last_finalizer_output)
                 + ". Diagnostic: "
-                + _proposal_output_diagnostic(correction_result.final_output)
+                + _proposal_output_diagnostic(last_finalizer_output)
             )
-        output = result.final_output
-        if isinstance(output, ResearchProposal):
-            return output
-        return ResearchProposal.model_validate(output)
+        raise PlanningExhaustedError(
+            reason,
+            diagnostics=self.last_diagnostics,
+            evidence_context=ledger.render(),
+        )
 
     def plan_autonomously(self) -> ResearchProposal:
         """Originate a research statement without a user-supplied idea."""
@@ -729,7 +1442,7 @@ class AlphaResearchOrchestrator:
         self.catalog = catalog
         self.repository = repository
         self.config = config or BrainConfig()
-        self.policy = policy or SimulationPolicy()
+        self.policy = policy or SimulationPolicy.from_env()
         self.model = model
         self.progress_notifier = (
             progress_notifier
@@ -741,6 +1454,8 @@ class AlphaResearchOrchestrator:
             if live_progress is not None
             else LiveResearchProgressReporter.from_env()
         )
+        self.last_report: ResearchReport | None = None
+        self.last_campaign_report: CampaignReport | None = None
 
     def plan_and_run(
         self,
@@ -748,12 +1463,14 @@ class AlphaResearchOrchestrator:
         *,
         simulate: bool = False,
     ) -> ResearchReport:
+        self.last_report = None
         owns_progress = not self.live_progress.active
         if owns_progress:
             self.live_progress.start(
                 idea,
                 detail="Creating and grounding the hypothesis",
             )
+        planner: AlphaResearchPlanner | None = None
         try:
             planner = AlphaResearchPlanner(
                 self.catalog,
@@ -779,12 +1496,25 @@ class AlphaResearchOrchestrator:
                 proposal,
                 simulate=simulate,
             )
+            if planner.last_diagnostics:
+                report.planning_diagnostics = planner.last_diagnostics
+                self.repository.save_event(
+                    report.run.id,
+                    "planner.completed",
+                    planner.last_diagnostics,
+                )
             if owns_progress:
                 self.live_progress.complete(
                     self._completion_detail(report)
                 )
             return report
         except Exception as exc:
+            if self.last_report is None:
+                self.last_report = self._failed_planning_report(
+                    idea,
+                    exc,
+                    planner=planner,
+                )
             if owns_progress:
                 self.live_progress.fail(str(exc))
             raise
@@ -792,12 +1522,14 @@ class AlphaResearchOrchestrator:
     def discover_and_run(self, *, simulate: bool = False) -> ResearchReport:
         """Let the planner originate the hypothesis and use it as the run idea."""
 
+        self.last_report = None
         owns_progress = not self.live_progress.active
         if owns_progress:
             self.live_progress.start(
                 "Autonomous hypothesis discovery",
                 detail="Selecting and grounding a research hypothesis",
             )
+        planner: AlphaResearchPlanner | None = None
         try:
             planner = AlphaResearchPlanner(
                 self.catalog,
@@ -824,12 +1556,25 @@ class AlphaResearchOrchestrator:
                 proposal,
                 simulate=simulate,
             )
+            if planner.last_diagnostics:
+                report.planning_diagnostics = planner.last_diagnostics
+                self.repository.save_event(
+                    report.run.id,
+                    "planner.completed",
+                    planner.last_diagnostics,
+                )
             if owns_progress:
                 self.live_progress.complete(
                     self._completion_detail(report)
                 )
             return report
         except Exception as exc:
+            if self.last_report is None:
+                self.last_report = self._failed_planning_report(
+                    "Autonomous hypothesis discovery",
+                    exc,
+                    planner=planner,
+                )
             if owns_progress:
                 self.live_progress.fail(str(exc))
             raise
@@ -847,6 +1592,8 @@ class AlphaResearchOrchestrator:
         autonomously before the normal campaign refinement loop begins.
         """
 
+        self.last_report = None
+        self.last_campaign_report = None
         if not simulate:
             raise ValueError(
                 "campaigns require --simulate because later rounds depend "
@@ -868,6 +1615,7 @@ class AlphaResearchOrchestrator:
         )
         self.repository.create_campaign(campaign)
         campaign_report = CampaignReport(campaign=campaign)
+        self.last_campaign_report = campaign_report
         owns_progress = not self.live_progress.active
         if owns_progress:
             self.live_progress.start(
@@ -898,6 +1646,7 @@ class AlphaResearchOrchestrator:
                     campaign.status = CampaignStatus.BUDGET_EXHAUSTED
                     campaign.stop_reason = "total simulation budget exhausted"
                     break
+                campaign_report.current_iteration = iteration
                 batch_size = min(policy.batch_size, remaining)
                 self.live_progress.update(
                     phase="planning",
@@ -922,21 +1671,80 @@ class AlphaResearchOrchestrator:
                     model=self.model,
                     candidate_budget=batch_size,
                 )
-                if iteration == 1 and autonomous:
-                    planned_proposal = planner.plan_autonomously()
-                else:
-                    planning_input = (
-                        campaign_idea
-                        if iteration == 1
-                        else self._campaign_iteration_prompt(
-                            campaign_report,
-                            root_hypothesis,
-                            batch_size=batch_size,
-                            best_candidate_id=best_candidate_id,
-                            seen_expression_hashes=seen_expression_hashes,
-                        )
+                planning_input = (
+                    campaign_idea
+                    if iteration == 1
+                    else self._campaign_iteration_prompt(
+                        campaign_report,
+                        root_hypothesis,
+                        batch_size=batch_size,
+                        best_candidate_id=best_candidate_id,
+                        seen_expression_hashes=seen_expression_hashes,
                     )
-                    planned_proposal = planner.plan(planning_input)
+                )
+                planning_diagnostics: dict[str, Any] = {}
+                try:
+                    if iteration == 1 and autonomous:
+                        planned_proposal = planner.plan_autonomously()
+                    else:
+                        planned_proposal = planner.plan(planning_input)
+                    planning_diagnostics = planner.last_diagnostics
+                except PlanningExhaustedError as first_error:
+                    retry_batch_size = min(
+                        batch_size,
+                        max(2, batch_size // 2),
+                    )
+                    self.live_progress.update(
+                        phase="planning_recovery",
+                        detail=(
+                            f"Round {iteration} planning exhausted; retrying "
+                            f"once with {retry_batch_size} candidates"
+                        ),
+                        candidates_total=retry_batch_size,
+                        simulations_total=retry_batch_size,
+                    )
+                    retry_planner = AlphaResearchPlanner(
+                        self.catalog,
+                        self.repository,
+                        config=self.config,
+                        model=self.model,
+                        candidate_budget=retry_batch_size,
+                    )
+                    try:
+                        planned_proposal = retry_planner.plan(
+                            None if iteration == 1 and autonomous else planning_input,
+                            recovery_evidence=first_error.evidence_context,
+                        )
+                        batch_size = retry_batch_size
+                        planning_diagnostics = retry_planner.last_diagnostics
+                    except PlanningExhaustedError as retry_error:
+                        failure = {
+                            "iteration": iteration,
+                            "status": "PLANNING_EXHAUSTED",
+                            "initial_candidate_budget": batch_size,
+                            "retry_candidate_budget": retry_batch_size,
+                            "first_attempt": first_error.diagnostics,
+                            "retry_attempt": retry_error.diagnostics,
+                            "error": retry_error.reason,
+                        }
+                        campaign_report.planning_failures.append(failure)
+                        logger.warning(
+                            "Skipping campaign round %s after bounded "
+                            "planning recovery failed: %s",
+                            iteration,
+                            retry_error,
+                        )
+                        self.live_progress.update(
+                            phase="planning_skipped",
+                            detail=(
+                                f"Skipped campaign round {iteration}: bounded "
+                                "planning and one recovery attempt failed"
+                            ),
+                            candidates_total=0,
+                            simulations_total=0,
+                        )
+                        self._touch_campaign(campaign)
+                        continue
                 proposal = constrain_planner_proposal(
                     planned_proposal,
                     batch_size,
@@ -983,6 +1791,13 @@ class AlphaResearchOrchestrator:
                     iteration_number=iteration,
                     excluded_expression_hashes=seen_expression_hashes,
                 )
+                if planning_diagnostics:
+                    report.planning_diagnostics = planning_diagnostics
+                    self.repository.save_event(
+                        report.run.id,
+                        "planner.completed",
+                        planning_diagnostics,
+                    )
                 campaign_report.rounds.append(report)
                 if campaign.root_hypothesis_id is None:
                     campaign.root_hypothesis_id = root_hypothesis.id
@@ -1063,18 +1878,40 @@ class AlphaResearchOrchestrator:
                 else:
                     campaign.status = CampaignStatus.COMPLETED
                     campaign.stop_reason = "maximum campaign rounds completed"
+                    if campaign_report.planning_failures:
+                        campaign.stop_reason += (
+                            f"; {len(campaign_report.planning_failures)} "
+                            "planning round(s) skipped after bounded recovery"
+                        )
             self._touch_campaign(campaign)
             if owns_progress:
                 self.live_progress.complete(
                     f"Campaign {campaign.status}: "
                     f"{campaign.rounds_completed} rounds, "
-                    f"{campaign.simulations_used} simulations"
+                    f"{campaign.simulations_used} simulations, "
+                    f"{len(campaign_report.planning_failures)} planning "
+                    "rounds skipped"
                 )
             return campaign_report
         except Exception as exc:
             campaign.status = CampaignStatus.FAILED
             campaign.error = str(exc)
             campaign.stop_reason = "campaign execution failed"
+            campaign_report.failure_phase = self._current_progress_phase(
+                "campaign"
+            )
+            campaign_report.error_type = type(exc).__name__
+            campaign_report.partial = True
+            partial_round = self.last_report
+            if (
+                partial_round is not None
+                and partial_round.run.campaign_id == campaign.id
+                and all(
+                    item.run.id != partial_round.run.id
+                    for item in campaign_report.rounds
+                )
+            ):
+                campaign_report.rounds.append(partial_round)
             self._touch_campaign(campaign)
             if owns_progress:
                 self.live_progress.fail(str(exc))
@@ -1107,6 +1944,26 @@ class AlphaResearchOrchestrator:
         """Freeze the economic thesis while allowing implementation learning."""
 
         proposed_hypothesis = proposal.hypothesis
+        proposed_recommendation = (
+            proposed_hypothesis.settings_recommendation.model_copy(deep=True)
+        )
+        if iteration > 1:
+            root_settings = (
+                root_hypothesis.settings_recommendation.baseline
+            )
+            proposed_recommendation = proposed_recommendation.model_copy(
+                deep=True,
+                update={
+                    "baseline": _with_structural_settings(
+                        proposed_recommendation.baseline,
+                        root_settings,
+                    ),
+                    "alternatives": [
+                        _with_structural_settings(settings, root_settings)
+                        for settings in proposed_recommendation.alternatives
+                    ],
+                },
+            )
         hypothesis = proposed_hypothesis.model_copy(
             deep=True,
             update={
@@ -1124,6 +1981,7 @@ class AlphaResearchOrchestrator:
                 "catalysts": root_hypothesis.catalysts,
                 "horizon_days": root_hypothesis.horizon_days,
                 "expected_turnover": root_hypothesis.expected_turnover,
+                "settings_recommendation": proposed_recommendation,
                 "falsification_conditions": (
                     root_hypothesis.falsification_conditions
                 ),
@@ -1157,6 +2015,14 @@ class AlphaResearchOrchestrator:
                             or candidate.variation_rationale
                             != "Initial implementation of the hypothesis."
                             else candidate.rationale
+                        ),
+                        "settings": (
+                            _with_structural_settings(
+                                candidate.settings,
+                                root_hypothesis.settings_recommendation.baseline,
+                            )
+                            if iteration > 1
+                            else candidate.settings
                         ),
                     },
                 )
@@ -1202,7 +2068,13 @@ class AlphaResearchOrchestrator:
             "construction, or one-factor robustness checks. Do not perform a "
             "parameter sweep. Set parent_candidate_id when refining a prior "
             "candidate, and set variation_type and variation_rationale on every "
-            "candidate. Never repeat a prior expression.\n\n"
+            "candidate. Never repeat a prior expression. Within this round, "
+            "every compiled expression plus complete settings pair must be "
+            "unique. One baseline candidate may support multiple controlled "
+            "setting alternatives; do not emit that baseline more than once. "
+            "Candidate names or rationales do not establish diversity.\n\n"
+            + CANDIDATE_DIVERSITY_INSTRUCTIONS
+            + "\n\n"
             "Root hypothesis:\n"
             + json.dumps(
                 root_hypothesis.model_dump(mode="json")
@@ -1358,6 +2230,37 @@ class AlphaResearchOrchestrator:
         campaign.updated_at = datetime.now(timezone.utc)
         self.repository.update_campaign(campaign)
 
+    def _current_progress_phase(self, default: str) -> str:
+        snapshot = self.live_progress.snapshot
+        if snapshot is None or snapshot.phase == "failed":
+            return default
+        return snapshot.phase
+
+    def _failed_planning_report(
+        self,
+        idea: str,
+        error: Exception,
+        *,
+        planner: AlphaResearchPlanner | None,
+    ) -> ResearchReport:
+        now = datetime.now(timezone.utc)
+        run = ResearchRun(
+            idea=idea,
+            model=self.model,
+            status=RunStatus.FAILED,
+            error=str(error),
+            updated_at=now,
+        )
+        return ResearchReport(
+            run=run,
+            planning_diagnostics=(
+                planner.last_diagnostics if planner is not None else {}
+            ),
+            failure_phase=self._current_progress_phase("planning"),
+            error_type=type(error).__name__,
+            partial=True,
+        )
+
     @staticmethod
     def _completion_detail(report: ResearchReport) -> str:
         accepted = sum(item.accepted for item in report.evaluations)
@@ -1384,6 +2287,7 @@ class AlphaResearchOrchestrator:
             iteration_number=iteration_number,
         )
         report = ResearchReport(run=run, proposal=proposal)
+        self.last_report = report
         self.repository.create_run(run)
         owns_progress = not self.live_progress.active
         if owns_progress:
@@ -1407,36 +2311,20 @@ class AlphaResearchOrchestrator:
                     f"{self.policy.max_candidates_per_run}"
                 )
             recommendation = proposal.hypothesis.settings_recommendation
-            if structural_settings_signature(
-                recommendation.baseline
-            ) != structural_settings_signature(self.config):
-                raise ValueError(
-                    "recommended settings must keep instrument type, region, "
-                    "universe, delay, test period, and unit handling aligned "
-                    "with the run configuration"
-                )
             account_options = self.catalog.get_setting_options(self.config)
-            allowed_neutralizations = set(
-                account_options.get("neutralization", [])
-            )
-            if allowed_neutralizations:
-                requested_neutralizations = {
-                    recommendation.baseline.neutralization,
-                    *(
-                        settings.neutralization
-                        for settings in recommendation.alternatives
-                    ),
-                }
-                unsupported = requested_neutralizations - allowed_neutralizations
-                if unsupported:
-                    raise ValueError(
-                        "unsupported account neutralization settings: "
-                        + ", ".join(sorted(unsupported))
-                    )
+            for settings in (
+                recommendation.baseline,
+                *recommendation.alternatives,
+            ):
+                _validate_simulation_settings(
+                    settings,
+                    account_options,
+                    fallback_config=self.config,
+                )
             self.repository.save_hypothesis(
                 run.id,
                 proposal.hypothesis,
-                self.config,
+                recommendation.baseline,
             )
             self._transition(run, RunStatus.GROUNDED)
 
@@ -1451,6 +2339,7 @@ class AlphaResearchOrchestrator:
                 fields=self.catalog.fields,
                 policy=self.policy,
             )
+            current_run_hashes: dict[str, str] = {}
             for index, candidate in enumerate(proposal.candidates):
                 self.live_progress.update(
                     phase="compiling",
@@ -1520,6 +2409,25 @@ class AlphaResearchOrchestrator:
                         },
                     )
                     continue
+                duplicate_candidate_id = current_run_hashes.get(
+                    compiled.expression_hash
+                )
+                if duplicate_candidate_id is not None:
+                    report.compile_errors[candidate.id] = (
+                        "duplicate expression and settings within this run"
+                    )
+                    self.repository.save_event(
+                        run.id,
+                        "candidate.duplicate_skipped",
+                        {
+                            "candidate_id": candidate.id,
+                            "duplicate_of_candidate_id": duplicate_candidate_id,
+                            "expression_hash": compiled.expression_hash,
+                            "scope": "run",
+                        },
+                    )
+                    continue
+                current_run_hashes[compiled.expression_hash] = candidate.id
                 report.compiled.append(compiled)
                 self.repository.save_candidate(run.id, compiled)
 
@@ -1634,6 +2542,9 @@ class AlphaResearchOrchestrator:
             return report
         except Exception as exc:
             run.error = str(exc)
+            report.failure_phase = self._current_progress_phase("execution")
+            report.error_type = type(exc).__name__
+            report.partial = True
             self._transition(run, RunStatus.FAILED, error=str(exc))
             if owns_progress:
                 self.live_progress.fail(str(exc))

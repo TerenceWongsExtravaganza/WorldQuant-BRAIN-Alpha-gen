@@ -10,6 +10,102 @@ from typing import Any, Iterable, Optional
 from .models import BrainConfig, DatasetRecord, FieldRecord, OperatorRecord
 
 
+SETTING_FIELD_ALIASES = {
+    "instrumenttype": "instrument_type",
+    "instrument": "instrument_type",
+    "region": "region",
+    "universe": "universe",
+    "delay": "delay",
+    "decay": "decay",
+    "neutralization": "neutralization",
+    "truncation": "truncation",
+    "pasteurization": "pasteurization",
+    "testperiod": "test_period",
+    "unithandling": "unit_handling",
+    "nanhandling": "nan_handling",
+    "maxtrade": "max_trade",
+}
+
+
+def _setting_field_name(key: str, label: str = "") -> str | None:
+    for value in (key, label):
+        normalized = re.sub(r"[^a-z0-9]", "", value.lower())
+        if normalized in SETTING_FIELD_ALIASES:
+            return SETTING_FIELD_ALIASES[normalized]
+    return None
+
+
+def _choice_values(value: Any) -> list[Any]:
+    """Flatten choice leaves without exposing the large dependency tree."""
+
+    choices: list[Any] = []
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict) and "value" in item:
+                choices.append(item["value"])
+            elif not isinstance(item, (dict, list)):
+                choices.append(item)
+    elif isinstance(value, dict):
+        if "value" in value:
+            choices.append(value["value"])
+        else:
+            for child in value.values():
+                choices.extend(_choice_values(child))
+    return list(dict.fromkeys(choices))
+
+
+def _normalized_setting_constraints(
+    settings_schema: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    constraints: dict[str, dict[str, Any]] = {}
+    for key, raw_spec in settings_schema.items():
+        if not isinstance(raw_spec, dict):
+            continue
+        field_name = _setting_field_name(
+            str(key),
+            str(raw_spec.get("label", "")),
+        )
+        if field_name is None:
+            continue
+        constraint = {
+            "type": raw_spec.get("type"),
+            "required": raw_spec.get("required"),
+            "default": raw_spec.get("default"),
+        }
+        choices = _choice_values(raw_spec.get("choices"))
+        if choices:
+            constraint["choices"] = choices
+        for target, aliases in {
+            "minimum": (
+                "minimum",
+                "min",
+                "minValue",
+                "min_value",
+                "minimumValue",
+                "minimum_value",
+            ),
+            "maximum": (
+                "maximum",
+                "max",
+                "maxValue",
+                "max_value",
+                "maximumValue",
+                "maximum_value",
+            ),
+            "step": ("step", "increment", "stepValue", "step_value"),
+        }.items():
+            for alias in aliases:
+                if alias in raw_spec:
+                    constraint[target] = raw_spec[alias]
+                    break
+        constraints[field_name] = {
+            key: value
+            for key, value in constraint.items()
+            if value is not None
+        }
+    return constraints
+
+
 def _number(value: str) -> Optional[float]:
     cleaned = value.split("(", 1)[0].replace(",", "").strip()
     if not cleaned or cleaned.lower() == "not reported":
@@ -218,7 +314,7 @@ class CatalogService:
         self._live_datasets: dict[tuple[str, str, str, int], list[DatasetRecord]] = {}
         self._setting_options: dict[
             tuple[str, str, str, int],
-            dict[str, list[str]],
+            dict[str, Any],
         ] = {}
 
     @property
@@ -342,8 +438,8 @@ class CatalogService:
         self._live_datasets[key] = records
         return records
 
-    def get_setting_options(self, config: BrainConfig) -> dict[str, list[str]]:
-        """Return account-enabled choices for settings exposed by BRAIN."""
+    def get_setting_options(self, config: BrainConfig) -> dict[str, Any]:
+        """Return account contexts and all constraints exposed by BRAIN."""
 
         if self.session is None:
             return {}
@@ -358,7 +454,11 @@ class CatalogService:
 
         import ace_lib as ace
 
-        frame = ace.get_instrument_type_region_delay(self.session)
+        settings_schema = ace.get_simulation_setting_schema(self.session)
+        frame = ace.get_instrument_type_region_delay(
+            self.session,
+            settings_options=settings_schema,
+        )
         required_columns = {
             "InstrumentType",
             "Region",
@@ -381,9 +481,27 @@ class CatalogService:
             neutralizations.update(
                 str(value) for value in row.get("Neutralization", [])
             )
-        options = {
+        contexts = []
+        for _, row in frame.iterrows():
+            contexts.append(
+                {
+                    "instrument_type": str(row["InstrumentType"]),
+                    "region": str(row["Region"]),
+                    "delay": int(row["Delay"]),
+                    "universes": sorted(
+                        str(value) for value in row.get("Universe", [])
+                    ),
+                    "neutralizations": sorted(
+                        str(value)
+                        for value in row.get("Neutralization", [])
+                    ),
+                }
+            )
+        options: dict[str, Any] = {
             "universe": sorted(universes),
             "neutralization": sorted(neutralizations),
+            "contexts": contexts,
+            "constraints": _normalized_setting_constraints(settings_schema),
         }
         self._setting_options[key] = options
         return options

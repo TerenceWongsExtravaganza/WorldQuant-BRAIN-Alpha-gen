@@ -61,6 +61,8 @@ supplies qualitative failure modes; the database supplies comparable evidence.
 | P-027 | Compatible provider skips or restricts final proposal tool | Catalog research completes, but the provider ends with ordinary text; thinking mode may also reject forced `tool_choice` | Recover proposal JSON from the response; otherwise use one tool-free, response-format-free finalization pass with the exact JSON schema and validate the returned JSON locally |
 | P-028 | Scalar field wrapped as VECTOR | A MATRIX field is passed through `vec_avg` or another `vec_*` reducer, so every candidate fails deterministic compilation | Tell the planner that MATRIX fields are already scalar; deterministically remove only identity-like vector reducers directly around verified non-VECTOR fields and record the repair |
 | P-029 | Provider exceeds candidate budget | The prompt allows one candidate, but the provider returns several and execution fails before compilation | Treat the CLI policy as authoritative; constrain planner output to valid baseline candidates and retain setting alternatives only when their matching baseline also fits |
+| P-030 | Duplicate candidate reaches persistence | Two candidates have the same compiled expression and complete settings, often because one baseline is repeated for each setting alternative | Deduplicate by expression hash within the run before persistence; reuse one baseline across alternatives and require diversity in economic measurement rather than names or metadata |
+| P-031 | Locally valid but account-invalid simulation settings | The model invents a region/universe pairing, unavailable neutralization, or decay/truncation outside the connected account's limits | Pull the live simulation-options schema before planning, ground fields in the selected context, and deterministically validate every recommended profile again before persistence or simulation |
 
 ## Rules already promoted into the system
 
@@ -69,6 +71,7 @@ supplies qualitative failure modes; the database supplies comparable evidence.
 | Hypotheses must precede expressions | `HypothesisSpec` requires rationale, direction, horizon, falsification conditions, controlled taxonomy, and a novelty statement |
 | Prior work must be considered | The planner searches research memory and retrieves area scorecards before proposing candidates |
 | Lessons must affect future planning | The planner reads this post-action review through a fixed read-only tool |
+| Settings must fit both the hypothesis and account | The planner receives live contexts, choices, and numeric limits; catalog retrieval follows the selected context and execution independently rejects unsupported profiles |
 | Field and operator names cannot be guessed | Catalog tools expose exact configuration-compatible fields and account-enabled operators |
 | Raw VECTOR use is unsafe | The deterministic compiler rejects a VECTOR field until a valid `vec_*` reduction is applied |
 | Search budgets must be bounded | Candidate, request, batch, tree-depth, and node-count limits are enforced in code |

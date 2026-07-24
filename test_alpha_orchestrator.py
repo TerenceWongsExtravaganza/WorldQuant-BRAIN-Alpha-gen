@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import UUID
 
+import pandas as pd
 from agents.agent_output import AgentOutputSchema
 
 from alpha_orchestrator.brain import (
@@ -14,7 +15,10 @@ from alpha_orchestrator.brain import (
     SimulationBudgetExceeded,
     _json_safe,
 )
-from alpha_orchestrator.catalog import CatalogService
+from alpha_orchestrator.catalog import (
+    CatalogService,
+    _normalized_setting_constraints,
+)
 from alpha_orchestrator.env import load_dotenv
 from alpha_orchestrator.fastexpr import (
     ExpressionValidationError,
@@ -22,8 +26,14 @@ from alpha_orchestrator.fastexpr import (
 )
 from alpha_orchestrator.manager import (
     AlphaResearchOrchestrator,
+    CANDIDATE_DIVERSITY_INSTRUCTIONS,
     JSON_PROPOSAL_CORRECTION_REQUEST,
     JSON_PROPOSAL_FINALIZATION_REQUEST,
+    PlannerLimits,
+    PlanningEvidenceLedger,
+    PlanningExhaustedError,
+    _planning_memory_query,
+    _validate_simulation_settings,
     build_json_proposal_finalizer,
     constrain_planner_proposal,
     load_post_action_review,
@@ -89,6 +99,136 @@ class AlphaOrchestratorTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.catalog.operators), 80)
         self.assertGreaterEqual(len(self.catalog.fields), 100)
         self.assertIn("news18", {dataset.id for dataset in self.catalog.datasets})
+
+    def test_simulation_schema_normalizes_choices_and_numeric_limits(self):
+        constraints = _normalized_setting_constraints(
+            {
+                "decay": {
+                    "label": "Decay",
+                    "type": "integer",
+                    "min_value": 0,
+                    "maxValue": 50,
+                    "step": 1,
+                },
+                "pasteurization": {
+                    "label": "Pasteurization",
+                    "type": "choice",
+                    "choices": [
+                        {"label": "On", "value": "ON"},
+                        {"label": "Off", "value": "OFF"},
+                    ],
+                },
+            }
+        )
+
+        self.assertEqual(constraints["decay"]["minimum"], 0)
+        self.assertEqual(constraints["decay"]["maximum"], 50)
+        self.assertEqual(
+            constraints["pasteurization"]["choices"],
+            ["ON", "OFF"],
+        )
+
+    def test_catalog_pulls_complete_account_setting_space(self):
+        schema = {
+            "decay": {
+                "label": "Decay",
+                "type": "integer",
+                "min": 0,
+                "max": 30,
+            }
+        }
+        frame = pd.DataFrame(
+            [
+                {
+                    "InstrumentType": "EQUITY",
+                    "Region": "USA",
+                    "Delay": 1,
+                    "Universe": ["TOP3000"],
+                    "Neutralization": ["INDUSTRY", "MARKET"],
+                },
+                {
+                    "InstrumentType": "EQUITY",
+                    "Region": "EUR",
+                    "Delay": 1,
+                    "Universe": ["TOP2500"],
+                    "Neutralization": ["SECTOR"],
+                },
+            ]
+        )
+        catalog = CatalogService(session=Mock())
+
+        with (
+            patch(
+                "ace_lib.get_simulation_setting_schema",
+                return_value=schema,
+            ) as get_schema,
+            patch(
+                "ace_lib.get_instrument_type_region_delay",
+                return_value=frame,
+            ) as get_contexts,
+        ):
+            options = catalog.get_setting_options(BrainConfig())
+
+        get_schema.assert_called_once()
+        get_contexts.assert_called_once_with(
+            catalog.session,
+            settings_options=schema,
+        )
+        self.assertEqual(len(options["contexts"]), 2)
+        self.assertEqual(options["constraints"]["decay"]["maximum"], 30)
+        self.assertEqual(options["neutralization"], ["INDUSTRY", "MARKET"])
+
+    def test_account_settings_validate_context_choices_and_ranges(self):
+        options = {
+            "contexts": [
+                {
+                    "instrument_type": "EQUITY",
+                    "region": "EUR",
+                    "delay": 1,
+                    "universes": ["TOP2500"],
+                    "neutralizations": ["MARKET", "SECTOR"],
+                }
+            ],
+            "constraints": {
+                "decay": {"minimum": 0, "maximum": 20},
+                "truncation": {"minimum": 0.0, "maximum": 0.1},
+                "pasteurization": {"choices": ["ON", "OFF"]},
+            },
+        }
+        selected = BrainConfig(
+            region="EUR",
+            universe="TOP2500",
+            neutralization="SECTOR",
+            decay=10,
+            truncation=0.05,
+        )
+
+        _validate_simulation_settings(
+            selected,
+            options,
+            fallback_config=BrainConfig(),
+        )
+
+        with self.assertRaisesRegex(ValueError, "unsupported universe"):
+            _validate_simulation_settings(
+                selected.model_copy(update={"universe": "TOP3000"}),
+                options,
+                fallback_config=BrainConfig(),
+            )
+        with self.assertRaisesRegex(ValueError, "exceeds the account maximum"):
+            _validate_simulation_settings(
+                selected.model_copy(update={"decay": 30}),
+                options,
+                fallback_config=BrainConfig(),
+            )
+
+    def test_offline_settings_keep_initial_structural_context(self):
+        with self.assertRaisesRegex(ValueError, "contexts are unavailable"):
+            _validate_simulation_settings(
+                BrainConfig(region="EUR"),
+                {},
+                fallback_config=BrainConfig(),
+            )
 
     def test_compiler_accepts_vector_aggregation(self):
         candidate = self.candidate(
@@ -170,6 +310,41 @@ class AlphaOrchestratorTests(unittest.TestCase):
         budget.reserve(2)
         with self.assertRaises(SimulationBudgetExceeded):
             budget.reserve(2)
+
+    def test_simulation_concurrency_loads_from_environment(self):
+        with patch.dict(
+            os.environ,
+            {"ALPHA_MAX_CONCURRENT_SIMULATIONS": "6"},
+            clear=True,
+        ):
+            policy = SimulationPolicy.from_env()
+
+        self.assertEqual(policy.max_concurrent_simulations, 6)
+
+    def test_invalid_simulation_concurrency_environment_is_rejected(self):
+        for value in ("many", "0", "9"):
+            with self.subTest(value=value), patch.dict(
+                os.environ,
+                {"ALPHA_MAX_CONCURRENT_SIMULATIONS": value},
+                clear=True,
+            ):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "ALPHA_MAX_CONCURRENT_SIMULATIONS",
+                ):
+                    SimulationPolicy.from_env()
+
+    def test_explicit_simulation_concurrency_overrides_environment(self):
+        with patch.dict(
+            os.environ,
+            {"ALPHA_MAX_CONCURRENT_SIMULATIONS": "6"},
+            clear=True,
+        ):
+            policy = SimulationPolicy.from_env(
+                max_concurrent_simulations=2,
+            )
+
+        self.assertEqual(policy.max_concurrent_simulations, 2)
 
     def test_json_safe_replaces_dataframe_non_finite_values(self):
         import pandas as pd
@@ -331,6 +506,172 @@ class AlphaOrchestratorTests(unittest.TestCase):
             any('"candidate.duplicate_skipped"' in line for line in lines)
         )
 
+    def test_within_run_duplicate_is_skipped_before_persistence(self):
+        hypothesis = HypothesisSpec(
+            title="Deduplicate identical implementations within one round",
+            economic_rationale=(
+                "Repeated expression and settings pairs add no information "
+                "and must not consume persistence or simulation budget."
+            ),
+            expected_direction="conditional",
+            research_domains=["technical"],
+            mechanisms=["mean_reversion"],
+            data_concepts=["news reversal"],
+            horizon_days=20,
+            expected_turnover="medium",
+            settings_recommendation=SettingsRecommendation(
+                baseline=BrainConfig(),
+                rationale=(
+                    "Keep one baseline settings profile for identity testing."
+                ),
+                evidence_summary=(
+                    "This fixture isolates exact within-round duplication."
+                ),
+                evidence_label="insufficient",
+            ),
+            falsification_conditions=["No unique candidate survives"],
+            novelty_statement="This fixture tests within-run identity only.",
+            candidate_budget=2,
+        )
+        expression = operator(
+            "ts_zscore",
+            operator("vec_avg", field("nws18_qep")),
+            literal(20),
+        )
+        proposal = ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[
+                self.candidate(expression),
+                self.candidate(expression.model_copy(deep=True)),
+            ],
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            events = Path(directory) / "events.jsonl"
+            orchestrator = AlphaResearchOrchestrator(
+                catalog=self.catalog,
+                repository=JsonlRepository(events),
+            )
+            report = orchestrator.execute_proposal(
+                "Deduplicate one planning round",
+                proposal,
+                simulate=False,
+            )
+            lines = events.read_text(encoding="utf-8").splitlines()
+
+        self.assertEqual(report.run.status, RunStatus.VALIDATED)
+        self.assertEqual(len(report.compiled), 1)
+        self.assertEqual(len(report.compile_errors), 1)
+        self.assertEqual(
+            sum('"candidate.saved"' in line for line in lines),
+            1,
+        )
+        self.assertTrue(
+            any(
+                '"candidate.duplicate_skipped"' in line
+                and '"scope": "run"' in line
+                for line in lines
+            )
+        )
+
+    def test_failed_execution_retains_partial_report(self):
+        hypothesis = HypothesisSpec(
+            title="Invalid expression still produces a failure report",
+            economic_rationale=(
+                "This fixture verifies that deterministic compilation failures "
+                "retain their partial lifecycle state."
+            ),
+            expected_direction="conditional",
+            research_domains=["technical"],
+            mechanisms=["mean_reversion"],
+            data_concepts=["invalid fixture"],
+            horizon_days=20,
+            expected_turnover="medium",
+            settings_recommendation=SettingsRecommendation(
+                baseline=BrainConfig(),
+                rationale="Preserve the fixture baseline settings.",
+                evidence_summary="No historical evidence is needed.",
+                evidence_label="insufficient",
+            ),
+            falsification_conditions=["The expression cannot be compiled"],
+            novelty_statement="This is a failure-reporting fixture.",
+            candidate_budget=1,
+        )
+        proposal = ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[
+                self.candidate(
+                    operator("operator_that_does_not_exist", field("close"))
+                )
+            ],
+        )
+        orchestrator = AlphaResearchOrchestrator(
+            catalog=self.catalog,
+            repository=Mock(),
+        )
+
+        with self.assertRaisesRegex(
+            ExpressionValidationError,
+            "no candidate passed",
+        ):
+            orchestrator.execute_proposal(
+                hypothesis.title,
+                proposal,
+                simulate=False,
+            )
+
+        report = orchestrator.last_report
+        self.assertIsNotNone(report)
+        self.assertEqual(report.run.status, RunStatus.FAILED)
+        self.assertTrue(report.run.error)
+        self.assertEqual(report.failure_phase, "compiling")
+        self.assertEqual(
+            report.error_type,
+            "ExpressionValidationError",
+        )
+        self.assertTrue(report.partial)
+        self.assertEqual(len(report.compile_errors), 1)
+
+    def test_failed_planning_creates_reportable_run_state(self):
+        repository = Mock()
+        orchestrator = AlphaResearchOrchestrator(
+            catalog=self.catalog,
+            repository=repository,
+        )
+
+        with (
+            patch(
+                "alpha_orchestrator.manager.AlphaResearchPlanner.plan",
+                side_effect=RuntimeError("fixture planning failure"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "fixture planning failure"),
+        ):
+            orchestrator.plan_and_run(
+                "Test planning failure reporting",
+                simulate=False,
+            )
+
+        report = orchestrator.last_report
+        self.assertIsNotNone(report)
+        self.assertEqual(report.run.status, RunStatus.FAILED)
+        self.assertEqual(report.failure_phase, "planning")
+        self.assertEqual(report.error_type, "RuntimeError")
+        self.assertTrue(report.partial)
+
+    def test_diversity_prompt_reuses_baselines_and_audits_hash_identity(self):
+        self.assertIn(
+            "Use exactly one baseline candidate for each expression",
+            CANDIDATE_DIVERSITY_INSTRUCTIONS,
+        )
+        self.assertIn(
+            "Candidate identity is the compiled FASTEXPR",
+            CANDIDATE_DIVERSITY_INSTRUCTIONS,
+        )
+        self.assertIn(
+            "Different names, rationales, parent IDs, or variation labels",
+            CANDIDATE_DIVERSITY_INSTRUCTIONS,
+        )
+
     def test_autonomous_discovery_uses_generated_title_as_run_idea(self):
         hypothesis = HypothesisSpec(
             title="Relative earnings revisions predict subsequent returns",
@@ -485,6 +826,7 @@ class AlphaOrchestratorTests(unittest.TestCase):
         autonomous_planner.assert_called_once_with()
         idea_planner.assert_not_called()
         self.assertEqual(report.campaign.idea, hypothesis.title)
+        self.assertEqual(report.current_iteration, 1)
         self.assertEqual(report.rounds[0].run.idea, hypothesis.title)
         repository.create_campaign.assert_called_once()
         self.assertGreaterEqual(repository.update_campaign.call_count, 1)
@@ -614,6 +956,7 @@ class AlphaOrchestratorTests(unittest.TestCase):
             )
 
         self.assertEqual(report.campaign.status, CampaignStatus.ACCEPTED)
+        self.assertEqual(report.current_iteration, 2)
         self.assertEqual(report.campaign.rounds_completed, 2)
         self.assertEqual(report.campaign.simulations_used, 2)
         self.assertEqual(
@@ -828,6 +1171,115 @@ class AlphaOrchestratorTests(unittest.TestCase):
             JSON_PROPOSAL_CORRECTION_REQUEST,
         )
 
+    def test_planner_limits_load_bounded_defaults(self):
+        with patch.dict(os.environ, {}, clear=True):
+            limits = PlannerLimits.from_env()
+
+        self.assertEqual(limits.exploration_turns, 16)
+        self.assertEqual(limits.finalization_attempts, 2)
+        self.assertEqual(limits.timeout_seconds, 900)
+
+    def test_planner_limits_reserve_finalization_turns(self):
+        with patch.dict(
+            os.environ,
+            {
+                "ALPHA_AGENT_MAX_TURNS": "10",
+                "ALPHA_AGENT_EXPLORATION_TURNS": "9",
+                "ALPHA_AGENT_FINALIZATION_ATTEMPTS": "2",
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(ValueError, "cannot exceed"):
+                PlannerLimits.from_env()
+
+    def test_planning_ledger_caches_and_enforces_tool_budget(self):
+        ledger = PlanningEvidenceLedger()
+        loader = Mock(return_value=[{"id": "dataset-a"}])
+
+        first = ledger.request(
+            "search_datasets",
+            {"query": "earnings", "limit": 10},
+            limit=1,
+            loader=loader,
+        )
+        cached = ledger.request(
+            "search_datasets",
+            {"query": "earnings", "limit": 10},
+            limit=1,
+            loader=loader,
+        )
+        exhausted = ledger.request(
+            "search_datasets",
+            {"query": "macro", "limit": 10},
+            limit=1,
+            loader=loader,
+        )
+
+        self.assertEqual(first, cached)
+        self.assertEqual(loader.call_count, 1)
+        self.assertEqual(ledger.cache_hits, 1)
+        self.assertEqual(json.loads(exhausted)["status"], "budget_exhausted")
+
+    def test_campaign_memory_prefetch_uses_root_hypothesis_not_full_prompt(self):
+        prompt = (
+            "Continue the existing hypothesis campaign.\n\nRoot hypothesis:\n"
+            + json.dumps(
+                {
+                    "title": "Estimate revisions diffuse into returns",
+                    "research_domains": ["estimates"],
+                    "mechanisms": ["information_diffusion"],
+                    "data_concepts": ["analyst revisions"],
+                }
+            )
+            + "\n\nBest candidate ID:\ncandidate-1\n\n"
+            + ("large prior evidence " * 1000)
+        )
+
+        query = _planning_memory_query(prompt)
+
+        self.assertIn("Estimate revisions diffuse", query)
+        self.assertIn("information_diffusion", query)
+        self.assertLessEqual(len(query), 1000)
+        self.assertNotIn("large prior evidence", query)
+
+    def test_campaign_skips_only_round_after_bounded_planning_recovery(self):
+        repository = Mock()
+        orchestrator = AlphaResearchOrchestrator(
+            catalog=self.catalog,
+            repository=repository,
+            policy=SimulationPolicy(max_candidates_per_run=8),
+        )
+        orchestrator.execute_proposal = Mock()
+        exhausted = PlanningExhaustedError(
+            "fixture planning exhaustion",
+            diagnostics={"turns_used": 16},
+            evidence_context="fixture evidence",
+        )
+
+        with patch(
+            "alpha_orchestrator.manager.AlphaResearchPlanner.plan",
+            side_effect=[exhausted, exhausted],
+        ) as planner:
+            report = orchestrator.run_campaign(
+                "Test bounded campaign recovery",
+                campaign_policy=CampaignPolicy(
+                    batch_size=8,
+                    max_rounds=1,
+                    max_total_simulations=8,
+                ),
+            )
+
+        self.assertEqual(planner.call_count, 2)
+        self.assertEqual(report.campaign.status, CampaignStatus.COMPLETED)
+        self.assertEqual(report.current_iteration, 1)
+        self.assertEqual(report.campaign.rounds_completed, 0)
+        self.assertEqual(len(report.planning_failures), 1)
+        self.assertEqual(
+            report.planning_failures[0]["retry_candidate_budget"],
+            4,
+        )
+        orchestrator.execute_proposal.assert_not_called()
+
     def test_settings_alternative_changes_one_factor_and_reuses_expression(self):
         baseline = BrainConfig()
         alternative = baseline.model_copy(update={"neutralization": "MARKET"})
@@ -914,6 +1366,78 @@ class AlphaOrchestratorTests(unittest.TestCase):
                 ),
                 evidence_label="insufficient",
             )
+
+    def test_campaign_freezes_selected_structural_context_after_round_one(self):
+        root_settings = BrainConfig(region="USA", universe="TOP3000", delay=1)
+        proposed_settings = BrainConfig(
+            region="EUR",
+            universe="TOP2500",
+            delay=1,
+            decay=5,
+        )
+
+        def hypothesis(title: str, settings: BrainConfig) -> HypothesisSpec:
+            return HypothesisSpec(
+                title=title,
+                economic_rationale=(
+                    "A persistent information effect should diffuse into "
+                    "cross-sectional equity returns over several weeks."
+                ),
+                expected_direction="positive",
+                research_domains=["estimates"],
+                mechanisms=["information_diffusion"],
+                catalysts=["analyst_revision"],
+                data_concepts=["estimate revisions"],
+                horizon_days=20,
+                expected_turnover="medium",
+                settings_recommendation=SettingsRecommendation(
+                    baseline=settings,
+                    rationale=(
+                        "Use a mechanism-matched baseline while preserving a "
+                        "controlled campaign context."
+                    ),
+                    evidence_summary=(
+                        "Comparable evidence is currently too sparse to claim "
+                        "historical setting superiority."
+                    ),
+                    evidence_label="insufficient",
+                ),
+                falsification_conditions=["The signal fails research gates"],
+                novelty_statement="No identical prior implementation exists.",
+                candidate_budget=1,
+            )
+
+        root = hypothesis("Estimate revisions diffuse into returns", root_settings)
+        proposed = hypothesis("Different provider title", proposed_settings)
+        proposal = ResearchProposal(
+            hypothesis=proposed,
+            candidates=[
+                AlphaCandidate(
+                    name="Revision implementation",
+                    rationale="Test the estimate revision diffusion mechanism.",
+                    expression=field("close"),
+                    settings=proposed_settings,
+                    settings_role="baseline",
+                    settings_rationale=(
+                        "Use the proposal's declared baseline simulation settings."
+                    ),
+                )
+            ],
+        )
+
+        prepared = AlphaResearchOrchestrator._prepare_campaign_proposal(
+            proposal,
+            root,
+            iteration=2,
+            batch_size=1,
+        )
+
+        baseline = prepared.hypothesis.settings_recommendation.baseline
+        self.assertEqual(baseline.region, "USA")
+        self.assertEqual(baseline.universe, "TOP3000")
+        self.assertEqual(baseline.decay, 5)
+        self.assertEqual(prepared.candidates[0].settings.region, "USA")
+        self.assertEqual(prepared.candidates[0].settings.decay, 5)
 
     def test_research_proposal_is_valid_strict_agent_output(self):
         schema = AgentOutputSchema(ResearchProposal)
