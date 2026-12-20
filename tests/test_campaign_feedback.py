@@ -1,0 +1,332 @@
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+from alpha_orchestrator.campaign_feedback import (
+    diagnose,
+    refinement_parents,
+    refinement_slots,
+    result_rows,
+)
+from alpha_orchestrator.catalog import CatalogService
+from alpha_orchestrator.fastexpr import FastExprCompiler
+from alpha_orchestrator.manager import (
+    AlphaResearchOrchestrator,
+    AlphaResearchPlanner,
+    _fit_injected_candidates,
+    _planning_memory_query,
+    campaign_candidate_score,
+)
+from alpha_orchestrator.models import (
+    AlphaCandidate,
+    BrainConfig,
+    CampaignReport,
+    EvaluationDecision,
+    ExpressionNode,
+    HypothesisSpec,
+    ResearchCampaign,
+    ResearchProposal,
+    ResearchReport,
+    ResearchRun,
+    RunStatus,
+    SettingsRecommendation,
+    SimulationOutcome,
+)
+
+
+def field(field_id):
+    return ExpressionNode(kind="field", field_id=field_id)
+
+
+def literal(value):
+    return ExpressionNode(kind="literal", literal=value)
+
+
+def operator(name, *arguments):
+    return ExpressionNode(kind="operator", operator=name, arguments=list(arguments))
+
+
+SIGNAL = operator("ts_zscore", operator("vec_avg", field("nws18_qep")), literal(20))
+OTHER = operator("ts_mean", operator("vec_avg", field("nws18_qep")), literal(20))
+
+
+def hypothesis(budget=8, alternatives=()):
+    return HypothesisSpec(
+        title="News overreaction reverses over the next month",
+        economic_rationale=(
+            "Investors may overreact to unusually negative company news "
+            "before prices normalize over the following month."
+        ),
+        expected_direction="negative",
+        research_domains=["news_sentiment"],
+        mechanisms=["mean_reversion"],
+        catalysts=["news_event"],
+        data_concepts=["news sentiment"],
+        horizon_days=20,
+        expected_turnover="medium",
+        settings_recommendation=SettingsRecommendation(
+            baseline=BrainConfig(),
+            rationale="Use industry neutralization as the controlled baseline.",
+            evidence_summary="No comparable campaign evidence exists yet.",
+            evidence_label="insufficient",
+            alternatives=list(alternatives),
+        ),
+        falsification_conditions=["The reversal is absent out of sample"],
+        novelty_statement="No matching campaign exists in this fixture.",
+        candidate_budget=budget,
+    )
+
+
+def candidate(expression, *, role="baseline", settings=None, name="Candidate"):
+    return AlphaCandidate(
+        name=name,
+        rationale="Normalize aggregate news sentiment over one month.",
+        expression=expression,
+        settings=settings or BrainConfig(),
+        settings_role=role,
+        settings_rationale="Use the declared settings for this feedback test.",
+    )
+
+
+def decision(candidate_id, *, sharpe, fitness=0.5, turnover=0.3, accepted=False):
+    return EvaluationDecision(
+        candidate_id=candidate_id,
+        alpha_id="alpha",
+        accepted=accepted,
+        status=RunStatus.ACCEPTED if accepted else RunStatus.REJECTED,
+        reasons=[],
+        metrics={"sharpe": sharpe, "fitness": fitness, "turnover": turnover},
+    )
+
+
+def outcome(candidate_id, fastexpr, tests=()):
+    return SimulationOutcome(
+        candidate_id=candidate_id,
+        expression_hash=fastexpr,
+        fastexpr=fastexpr,
+        alpha_id="alpha",
+        success=True,
+        tests=list(tests),
+    )
+
+
+def campaign_with(results):
+    """results: list of (candidate, sharpe, turnover, tests)."""
+
+    report = ResearchReport(
+        run=ResearchRun(idea="idea", iteration_number=1),
+        proposal=ResearchProposal(
+            hypothesis=hypothesis(),
+            candidates=[item[0] for item in results],
+        ),
+        simulations=[
+            outcome(item[0].id, f"expr-{index}", item[3])
+            for index, item in enumerate(results)
+        ],
+        evaluations=[
+            decision(item[0].id, sharpe=item[1], turnover=item[2])
+            for item in results
+        ],
+    )
+    return CampaignReport(campaign=ResearchCampaign(idea="idea"), rounds=[report])
+
+
+class DiagnosisTests(unittest.TestCase):
+    def test_turnover_sign_and_correlation_map_to_levers(self):
+        noisy = diagnose(
+            decision("c", sharpe=0.9, turnover=1.3),
+            outcome(
+                "c",
+                "x",
+                [{"name": "PROD_CORRELATION", "value": 0.9, "result": "FAIL"}],
+            ),
+        )
+        self.assertTrue(any("ts_decay_linear" in item for item in noisy))
+        self.assertTrue(any("change the field" in item for item in noisy))
+
+        reversed_signal = diagnose(decision("c", sharpe=-0.8), outcome("c", "x"))
+        self.assertTrue(any("reverse(" in item for item in reversed_signal))
+
+    def test_close_sharpe_with_low_fitness_points_at_turnover(self):
+        advice = diagnose(decision("c", sharpe=1.1, fitness=0.6), outcome("c", "x"))
+        self.assertTrue(any("fitness is low" in item for item in advice))
+
+    def test_refinement_split(self):
+        self.assertEqual(refinement_slots(8, has_parents=True), 5)
+        self.assertEqual(refinement_slots(1, has_parents=True), 1)
+        self.assertEqual(refinement_slots(8, has_parents=False), 0)
+
+    def test_rows_are_ranked_and_readable(self):
+        weak, strong = candidate(SIGNAL), candidate(OTHER)
+        report = campaign_with(
+            [(weak, 0.2, 0.3, []), (strong, 1.1, 0.4, [])]
+        )
+        rows = result_rows(report, score=campaign_candidate_score)
+        self.assertEqual(rows[0]["candidate_id"], strong.id)
+        self.assertEqual(rows[0]["fastexpr"], "expr-1")
+        self.assertEqual(
+            [row["candidate_id"] for row in refinement_parents(rows)],
+            [strong.id, weak.id],
+        )
+
+
+class CampaignRoundTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.catalog = CatalogService()
+        cls.orchestrator = AlphaResearchOrchestrator(
+            catalog=cls.catalog,
+            repository=Mock(),
+        )
+
+    def test_iteration_prompt_names_parents_and_split(self):
+        parent = candidate(OTHER)
+        report = campaign_with([(parent, 1.0, 0.9, [])])
+        prompt = self.orchestrator._campaign_iteration_prompt(
+            report,
+            hypothesis(),
+            batch_size=8,
+            best_candidate_id=parent.id,
+            seen_expression_hashes=set(),
+        )
+        self.assertIn("5 REFINE slots and 3 EXPLORE slots", prompt)
+        self.assertIn(parent.id, prompt)
+        self.assertIn("turnover 0.9", prompt)
+        self.assertIn("ts_decay_linear", prompt)
+        self.assertIn("Grounded catalog", prompt)
+        query = _planning_memory_query(prompt)
+        self.assertIn("News overreaction reverses", query)
+        self.assertNotIn("REFINE", query)
+
+    def test_moderately_negative_sharpe_is_sign_flipped(self):
+        parent = candidate(SIGNAL)
+        report = campaign_with([(parent, -0.8, 0.3, [])])
+        proposal = ResearchProposal(
+            hypothesis=hypothesis(budget=2),
+            candidates=[candidate(OTHER)],
+        )
+        flipped = AlphaResearchOrchestrator._inject_negative_sharpe_sign_flip(
+            proposal, report, iteration=2, batch_size=2
+        )
+        self.assertEqual(flipped.candidates[0].variation_type, "sign_flip")
+        self.assertEqual(flipped.candidates[0].expression.operator, "reverse")
+
+    def test_high_turnover_parent_gets_a_smoothed_child(self):
+        parent = candidate(SIGNAL)
+        report = campaign_with([(parent, 0.9, 1.4, [])])
+        planned = ResearchProposal(
+            hypothesis=hypothesis(budget=3),
+            candidates=[
+                candidate(OTHER, name="Planner one"),
+                candidate(
+                    operator("rank", OTHER), name="Planner two"
+                ),
+                candidate(operator("zscore", OTHER), name="Planner three"),
+            ],
+        )
+        result = AlphaResearchOrchestrator._inject_turnover_smoothing(
+            planned, report, iteration=2, batch_size=3
+        )
+        self.assertEqual(len(result.candidates), 3)
+        smoothed = result.candidates[0]
+        self.assertEqual(smoothed.expression.operator, "ts_decay_linear")
+        self.assertEqual(smoothed.expression.arguments[0], SIGNAL)
+        self.assertEqual(smoothed.parent_candidate_id, parent.id)
+        compiler = FastExprCompiler(
+            operators=self.catalog.operators, fields=self.catalog.fields
+        )
+        self.assertIn("ts_decay_linear(", compiler.compile(smoothed).fastexpr)
+
+        small = AlphaResearchOrchestrator._inject_turnover_smoothing(
+            planned, report, iteration=2, batch_size=2
+        )
+        self.assertIs(small, planned)
+
+    def test_fitting_injected_candidates_drops_alternatives_first(self):
+        alternative_settings = BrainConfig(decay=4)
+        base = candidate(OTHER)
+        proposal = ResearchProposal(
+            hypothesis=hypothesis(budget=3, alternatives=[alternative_settings]),
+            candidates=[
+                base,
+                candidate(
+                    OTHER, role="alternative", settings=alternative_settings
+                ),
+                candidate(operator("rank", OTHER)),
+            ],
+        )
+        fitted = _fit_injected_candidates(
+            proposal, [candidate(SIGNAL, name="Injected")], 3
+        )
+        self.assertEqual(
+            [item.settings_role for item in fitted.candidates],
+            ["baseline", "baseline", "baseline"],
+        )
+        self.assertEqual(
+            fitted.hypothesis.settings_recommendation.alternatives, []
+        )
+
+    def test_later_round_planning_skips_discovery_evidence(self):
+        repository = Mock()
+        planner = AlphaResearchPlanner(
+            self.catalog, repository, config=BrainConfig(), candidate_budget=4
+        )
+        captured = {}
+
+        class Stop(Exception):
+            pass
+
+        def fake_agent(**kwargs):
+            captured.update(kwargs)
+            raise Stop()
+
+        with patch.dict(os.environ, {"ALPHA_AGENT_API_KEY": "test-key"}), patch(
+            "agents.Agent", side_effect=fake_agent
+        ):
+            with self.assertRaises(Stop):
+                planner.plan(
+                    "Continue the existing hypothesis campaign.",
+                    campaign_round=True,
+                )
+
+        repository.get_research_area_scorecards.assert_not_called()
+        repository.search_research_memory.assert_not_called()
+        self.assertIn("later round of an existing campaign", captured["instructions"])
+        self.assertIn("REFINE slots", captured["instructions"])
+        self.assertNotIn(
+            "Do not fill the budget with nearby lookbacks",
+            captured["instructions"],
+        )
+
+    def test_first_round_planning_keeps_discovery_rules(self):
+        repository = Mock()
+        repository.get_research_area_scorecards.return_value = []
+        repository.search_research_memory.return_value = []
+        planner = AlphaResearchPlanner(
+            self.catalog, repository, config=BrainConfig(), candidate_budget=4
+        )
+        captured = {}
+
+        class Stop(Exception):
+            pass
+
+        def fake_agent(**kwargs):
+            captured.update(kwargs)
+            raise Stop()
+
+        with patch.dict(os.environ, {"ALPHA_AGENT_API_KEY": "test-key"}), patch(
+            "agents.Agent", side_effect=fake_agent
+        ):
+            with self.assertRaises(Stop):
+                planner.plan("Test whether negative news reverses")
+
+        repository.search_research_memory.assert_called_once()
+        self.assertIn("Form exactly one falsifiable", captured["instructions"])
+        self.assertIn(
+            "Do not fill the budget with nearby lookbacks",
+            captured["instructions"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

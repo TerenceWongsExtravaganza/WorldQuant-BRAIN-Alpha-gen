@@ -63,6 +63,7 @@ supplies qualitative failure modes; the database supplies comparable evidence.
 | P-029 | Provider exceeds candidate budget | The prompt allows one candidate, but the provider returns several and execution fails before compilation | Treat the CLI policy as authoritative; constrain planner output to valid baseline candidates and retain setting alternatives only when their matching baseline also fits |
 | P-030 | Duplicate candidate reaches persistence | Two candidates have the same compiled expression and complete settings, often because one baseline is repeated for each setting alternative | Deduplicate by expression hash within the run before persistence; reuse one baseline across alternatives and require diversity in economic measurement rather than names or metadata |
 | P-031 | Locally valid but account-invalid simulation settings | The model invents a region/universe pairing, unavailable neutralization, or decay/truncation outside the connected account's limits | Pull the live simulation-options schema before planning, ground fields in the selected context, and deterministically validate every recommended profile again before persistence or simulation |
+| P-032 | Campaigns that never refine | Every round is a fresh set of unrelated implementations, so the best candidate is never improved and the campaign stalls | Later rounds reserve most slots for targeted refinements of the two best candidates, guided by a per-candidate diagnosis; P-005 still applies to the first round and to explore slots |
 
 ## Rules already promoted into the system
 

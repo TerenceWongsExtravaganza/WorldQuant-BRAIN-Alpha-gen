@@ -73,9 +73,15 @@ A candidate is accepted only when it clears all of these gates:
 | Self and production correlation | at most 0.70 |
 | BRAIN checks | none failed |
 
-Campaigns keep the thesis fixed and only change the implementation. A
-candidate with Sharpe below -1.25 is automatically retested as
-`reverse(<expression>)`. The loop stops after a confirmed accepted round, two
+Campaigns keep the thesis fixed and improve the implementation. From round
+two, about 60% of each batch refines the two best candidates so far and the
+rest explores new measurements. The planner sees a ranked results table with a
+rule-based diagnosis for every candidate (for example "turnover too high:
+smooth with ts_decay_linear"), and reuses the fields already grounded instead
+of searching the catalog again. Two fixes are applied automatically: a
+candidate with Sharpe at or below -0.5 is retested as `reverse(<expression>)`,
+and the best candidate with turnover above 0.70 is retested wrapped in
+`ts_decay_linear`. The loop stops after a confirmed accepted round, two
 stalled rounds, or the round or simulation budget.
 
 ## Utility commands

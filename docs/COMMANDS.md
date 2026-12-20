@@ -135,10 +135,27 @@ the measured outcomes exactly as an idea-driven campaign does.
 
 Each later candidate records its iteration, variation type, rationale, and
 parent candidate. Previously compiled expression hashes are rejected across
-the campaign. If a candidate produces Sharpe below `-1.25`, the next round
-deterministically tests `reverse(<parent expression>)` with the parent's
-settings unchanged, then continues controlled refinement from that child. A
-previously reversed expression is unwrapped instead of double-negated.
+the campaign.
+
+Later rounds are planned in refinement mode. The planner skips hypothesis
+discovery (no scorecard, prior-research, or settings-bundle lookups) and gets:
+
+- an exploit/explore split: `ALPHA_CAMPAIGN_REFINEMENT_SHARE` (default `0.6`)
+  of the batch refines the two best candidates, the rest explores new
+  measurements of the same thesis;
+- a ranked table of every simulated candidate with FASTEXPR, Sharpe, fitness,
+  turnover, correlations, failed BRAIN checks, yearly Sharpe, and a rule-based
+  diagnosis that names the usual fix;
+- the datasets, fields, and operators that already compiled, so it does not
+  search for them again.
+
+Two fixes are applied deterministically before the round runs. If a candidate
+produces Sharpe at or below `ALPHA_CAMPAIGN_SIGN_FLIP_SHARPE` (default
+`-0.5`), the next round tests `reverse(<parent expression>)` with the
+parent's settings unchanged; a previously reversed expression is unwrapped
+instead of double-negated. When the batch has at least three slots, the best
+candidate with turnover above the gate is retested as
+`ts_decay_linear(<parent expression>, 5)` (then 10).
 
 The loop stops when an accepted candidate has completed the configured
 confirmation rounds, improvement stalls, or a round/simulation budget is
