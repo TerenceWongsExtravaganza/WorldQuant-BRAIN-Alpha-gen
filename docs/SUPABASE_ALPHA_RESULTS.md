@@ -1,16 +1,10 @@
 # Supabase storage for BRAIN research
 
-Apply `supabase_schema.sql`, then `supabase_research_memory.sql`,
-`supabase_simulation_settings.sql`, and
-`supabase_progress_notifications.sql`, followed by
-`supabase_progress_counter_fix.sql`, `supabase_storage_optimization.sql`, and
-then `supabase_native_embeddings.sql`, to the target Supabase project. Deploy
-`supabase/functions/research-embed` with JWT verification before backfilling
-embeddings. The migrations create the lineage, research taxonomy,
-hybrid-retrieval memory,
-area/setting viability scorecards, and normalized simulation settings; index
-foreign keys and common filters; enable row-level security on every table;
-grant access to `service_role`; and create no `anon` or `authenticated` policy.
+Apply the migrations in `sql/` in number order and deploy
+`supabase/functions/research-embed`; `sql/README.md` has the steps. The
+migrations create the lineage, research taxonomy, hybrid-retrieval memory,
+area/setting viability scorecards, and normalized simulation settings; enable
+row-level security on every table; and grant access only to `service_role`.
 
 Configure only the trusted local runner:
 

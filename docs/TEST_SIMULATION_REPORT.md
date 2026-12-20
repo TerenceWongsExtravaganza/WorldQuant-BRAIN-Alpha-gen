@@ -131,5 +131,5 @@ lookback parameters until one passes.
 
 - Full BRAIN response: `research_runs/test_simulation_result.json`
 - LLM authoring contract: `docs/LLM_ALPHA_AUTHORING_GUIDE.md`
-- Database migration: `supabase_schema.sql`
+- Database migration: `sql/01_schema.sql`
 - Database usage: `docs/SUPABASE_ALPHA_RESULTS.md`

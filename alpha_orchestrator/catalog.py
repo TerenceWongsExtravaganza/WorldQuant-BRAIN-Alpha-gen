@@ -304,7 +304,9 @@ class CatalogService:
     ) -> None:
         self.operators_path = Path(operators_path)
         if fields_root is None:
-            self.fields_root = Path("Fields") if Path("Fields").is_dir() else Path("fields")
+            from dataset_fields import default_fields_root
+
+            self.fields_root = default_fields_root()
         else:
             self.fields_root = Path(fields_root)
         self.session = session

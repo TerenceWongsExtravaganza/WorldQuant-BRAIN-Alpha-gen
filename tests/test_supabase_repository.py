@@ -162,7 +162,7 @@ class SupabaseRepositoryTests(unittest.TestCase):
 
         with self.assertRaisesRegex(
             CampaignSchemaMissingError,
-            "supabase_campaigns.sql",
+            "08_campaigns.sql",
         ):
             repository.create_campaign(
                 ResearchCampaign(

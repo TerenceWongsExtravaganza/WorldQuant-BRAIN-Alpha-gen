@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -61,11 +62,54 @@ def _add_config_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-trade", choices=("ON", "OFF"), default="OFF")
 
 
+# Utility commands that wrap the standalone helper scripts. Their own parsers
+# own the options, so everything after the command name is forwarded as-is.
+# This keeps one entry point for the whole workflow without duplicating flags.
+DELEGATED_COMMANDS: dict[str, tuple[str, str]] = {
+    "refresh-operators": (
+        "generate_operator_reference",
+        "fetch the operators enabled for your BRAIN account into "
+        "brain_operators_reference.md",
+    ),
+    "fetch-fields": (
+        "dataset_fields",
+        "cache one dataset's fields under Fields/ (e.g. fetch-fields news18)",
+    ),
+    "telegram": (
+        "telegram_bot",
+        "check or test the Telegram bot (telegram check | send MESSAGE)",
+    ),
+    "smoke-test": (
+        "run_test_simulation",
+        "simulate one fixed alpha end to end to prove the pipeline works",
+    ),
+}
+
+
+def _run_delegated(command: str, argv: list[str]) -> int:
+    import importlib
+
+    module_name, _ = DELEGATED_COMMANDS[command]
+    module = importlib.import_module(module_name)
+    return module.main(argv)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Hypothesis-first WorldQuant BRAIN alpha orchestrator"
+        description="Hypothesis-first WorldQuant BRAIN alpha orchestrator",
+        epilog=(
+            "Typical order: doctor -> refresh-operators -> research --offline "
+            "-> research --simulate -> campaign. See README.md."
+        ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser(
+        "doctor",
+        help="show which workflow stages this machine can run (no network)",
+    )
+    for name, (_, help_text) in DELEGATED_COMMANDS.items():
+        subparsers.add_parser(name, help=help_text, add_help=False)
 
     inspect_parser = subparsers.add_parser(
         "inspect-catalog",
@@ -352,9 +396,28 @@ def _ensure_failed_research_report(
     return report
 
 
-def main() -> int:
-    load_dotenv()
-    args = _build_parser().parse_args()
+def main(argv: list[str] | None = None) -> int:
+    env_loaded = load_dotenv()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in DELEGATED_COMMANDS:
+        return _run_delegated(argv[0], argv[1:])
+    args = _build_parser().parse_args(argv)
+
+    if args.command == "doctor":
+        from .doctor import render, run_checks
+
+        doctor_catalog = CatalogService()
+        print(
+            render(
+                run_checks(
+                    env_loaded=env_loaded,
+                    count_operators=lambda: len(doctor_catalog.operators),
+                    count_fields=lambda: len(doctor_catalog.fields),
+                )
+            )
+        )
+        return 0
+
     catalog = CatalogService(
         fields_root=args.fields_root if hasattr(args, "fields_root") else None,
     )

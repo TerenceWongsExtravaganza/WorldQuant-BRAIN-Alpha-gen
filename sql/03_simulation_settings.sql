@@ -1,5 +1,5 @@
 -- Evidence-aware simulation-setting research and recommendations.
--- Apply after supabase_research_memory.sql.
+-- Apply after 02_research_memory.sql.
 
 begin;
 

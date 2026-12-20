@@ -39,7 +39,8 @@ def operator(name: str, *arguments: ExpressionNode) -> ExpressionNode:
     )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    del argv  # the smoke test takes no options
     load_dotenv()
     import ace_lib as ace
 

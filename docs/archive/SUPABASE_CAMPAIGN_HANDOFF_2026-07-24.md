@@ -1,3 +1,7 @@
+> Archived handoff, kept for history. Since then the SQL files moved to `sql/`
+> (numbered in apply order), tests moved to `tests/`, and the helper scripts are
+> also available as `run_alpha_research.py` commands. Start from `README.md`.
+
 # Handoff: apply campaign persistence to Supabase
 
 Last updated: 2026-07-24  

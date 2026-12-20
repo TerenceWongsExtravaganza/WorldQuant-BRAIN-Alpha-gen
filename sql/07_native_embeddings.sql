@@ -1,5 +1,5 @@
 -- Replace external 512-dimensional embeddings with Supabase gte-small.
--- Apply after supabase_storage_optimization.sql.
+-- Apply after 06_storage_optimization.sql.
 
 begin;
 

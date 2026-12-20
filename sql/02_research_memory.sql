@@ -1,5 +1,5 @@
 -- Research taxonomy, hybrid retrieval, and viability scorecards.
--- Apply after supabase_schema.sql.
+-- Apply after 01_schema.sql.
 
 create extension if not exists vector with schema extensions;
 

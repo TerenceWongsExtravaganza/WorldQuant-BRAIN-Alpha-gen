@@ -1,0 +1,223 @@
+# Command reference
+
+Every step of the workflow runs through one entry point,
+`python run_alpha_research.py <command>`. `README.md` lists the commands in
+workflow order; this page has the full detail for each one.
+
+## Catalog utilities
+
+### Generate an LLM operator reference
+
+Fetch the operators enabled for your BRAIN account and render their API
+signatures, scopes, descriptions, access levels, and intended use as Markdown:
+
+    python run_alpha_research.py refresh-operators
+
+ACE will read the usual BRAIN credential environment variables or prompt for
+credentials locally. The default output is `brain_operators_reference.md`.
+Choose another path with:
+
+    python run_alpha_research.py refresh-operators --output docs/operators.md
+
+
+### Cache dataset fields as Markdown
+
+Fetch and document every field returned for a dataset and a specific BRAIN
+configuration:
+
+    python run_alpha_research.py fetch-fields news18
+
+The default configuration is `EQUITY / USA / TOP3000 / Delay 1`. Customize it
+when needed:
+
+    python run_alpha_research.py fetch-fields analyst4 \
+        --region GLB \
+        --universe MINVOL1M \
+        --delay 1
+
+Before contacting BRAIN, the helper checks its local index and the `fields`
+folder. Cached files are organized as:
+
+    Fields/<category>/<dataset-name>--<dataset-id>/<configuration>.md
+
+Each Markdown file contains the dataset description and metrics plus individual
+field descriptions, types, region, universe, delay, user count, generated-alpha
+count, coverage, and value score whenever BRAIN provides them.
+
+Refresh changing descriptions and metrics explicitly:
+
+    python run_alpha_research.py fetch-fields news18 --force
+
+
+## Inspect and search catalogs
+
+    python run_alpha_research.py inspect-catalog
+
+    python run_alpha_research.py search fields "negative news sentiment"
+
+    python run_alpha_research.py search operators "rolling zscore"
+
+## Plan without contacting BRAIN
+
+This uses the manager LLM and only cached BRAIN catalogs:
+
+    python run_alpha_research.py research \
+        "Test whether unusually negative company news overreacts and reverses" \
+        --offline
+
+The report is written beneath `research_runs/<run-id>/report.json`. A planning
+run compiles and validates candidates but does not simulate or submit them.
+Reports are written for both successful and failed terminal states. A failure
+report contains the exception type, failure phase, run error, planner
+diagnostics, and any proposal, compiled candidates, simulations, or evaluations
+completed before the failure. Supplying `--output PATH` uses that path for
+either outcome. Report writes are atomic.
+
+## Let the LLM originate the research statement
+
+No research idea is required:
+
+    python run_alpha_research.py discover --offline
+
+The planner reviews the post-action lessons, research-area scorecards, prior
+research, crowding evidence, simulation-setting evidence, and the available
+catalog. It then chooses one economically plausible, falsifiable research
+statement and builds grounded candidates. The generated hypothesis title is
+stored as the run's research idea. Omit `--offline` to allow live catalog
+expansion, or add `--simulate` to explicitly authorize BRAIN simulation:
+
+    python run_alpha_research.py discover --simulate --max-candidates 8
+
+Autonomous discovery does not submit alphas and does not run continuously; each
+command creates exactly one bounded research proposal.
+
+Planning is protected by separate exploration, finalization, and wall-clock
+budgets. The application preloads lessons, account settings, area scorecards,
+and semantic prior-research results before the model starts. Repeated tool
+requests are cached, and dataset, field, vector-memory, setting-scorecard, and
+operator lookups have configurable quotas. The defaults allow 16 exploration
+turns, two tool-free finalization attempts, and 15 minutes total. Configure
+these with the `ALPHA_AGENT_*` planner variables in `.env.example`. Successful
+run reports include `planning_diagnostics`, and the same summary is persisted
+as a `planner.completed` run event.
+
+## Iteratively improve one hypothesis
+
+The campaign command keeps the economic thesis, direction, taxonomy, horizon,
+and falsification conditions fixed while generating new implementation
+families from measured results:
+
+```powershell
+python run_alpha_research.py campaign `
+    "Test whether unusually negative company news overreacts and reverses" `
+    --simulate `
+    --batch-size 8 `
+    --max-rounds 5 `
+    --max-total-simulations 40 `
+    --stop-after-stalled-rounds 2
+```
+
+To let the planner discover the root hypothesis before starting the same
+iterative workflow, omit the idea and use:
+
+```powershell
+python run_alpha_research.py campaign-discover `
+    --simulate `
+    --batch-size 8 `
+    --max-rounds 5 `
+    --max-total-simulations 40 `
+    --stop-after-stalled-rounds 2
+```
+
+The discovered hypothesis title becomes the campaign idea and is persisted in
+the campaign report. Later rounds keep that thesis fixed while learning from
+the measured outcomes exactly as an idea-driven campaign does.
+
+Each later candidate records its iteration, variation type, rationale, and
+parent candidate. Previously compiled expression hashes are rejected across
+the campaign. If a candidate produces Sharpe below `-1.25`, the next round
+deterministically tests `reverse(<parent expression>)` with the parent's
+settings unchanged, then continues controlled refinement from that child. A
+previously reversed expression is unwrapped instead of double-negated.
+
+The loop stops when an accepted candidate has completed the configured
+confirmation rounds, improvement stalls, or a round/simulation budget is
+exhausted. One additional controlled confirmation round is the default; set
+`--confirmation-rounds 0` to stop on the first accepted round.
+
+If a campaign round exhausts its planning budget, the campaign retries that
+round once with half the candidate batch and reuses the captured evidence. If
+the retry also fails, only that round is skipped; completed rounds and their
+simulations remain intact. The campaign report records each skipped planning
+round under `planning_failures`, and terminal/Telegram progress identifies the
+recovery or skip.
+
+The complete campaign report is written beneath
+`research_runs/campaigns/<campaign-id>/campaign.json`. Campaigns still never
+submit alphas automatically. Failed campaigns write the same file with status
+`FAILED`, failure metadata, completed rounds, and any partial failing round.
+The top-level `current_iteration` records the most recent attempted round;
+`campaign.rounds_completed` separately records the latest completed round.
+
+## Plan with live catalog expansion
+
+Omit `--offline`. ACE reuses the saved session and sends a Persona link through
+Telegram only if authentication has expired:
+
+    python run_alpha_research.py research \
+        "Test whether changes in analyst expectations predict medium-term returns"
+
+## Simulate explicitly
+
+Simulation is opt-in:
+
+    python run_alpha_research.py research \
+        "Test whether unusually negative company news overreacts and reverses" \
+        --simulate \
+        --max-candidates 8
+
+The default policy permits at most eight candidates, three concurrent BRAIN
+batches, and ten alphas per multi-simulation. Results are evaluated against
+deterministic Sharpe, fitness, turnover, BRAIN-test, self-correlation, and
+production-correlation gates. Accepted means "passed research gates"; the
+orchestrator intentionally has no submission tool. Submission remains a human
+decision.
+
+Set `ALPHA_MAX_CONCURRENT_SIMULATIONS` in `.env` to control concurrent BRAIN
+batches. The accepted range is `1..8`; the default is `3`:
+
+```env
+ALPHA_MAX_CONCURRENT_SIMULATIONS=5
+```
+
+## Execute a reviewed proposal
+
+You may inspect or edit a saved `ResearchProposal` JSON and execute it without
+another LLM call:
+
+    python run_alpha_research.py execute proposal.json
+
+Add `--simulate` only after reviewing its hypothesis, fields, and expressions.
+
+## Run the deterministic smoke test
+
+The smoke test uses one retrieved RavenPack VECTOR field and only operators
+available to the connected BRAIN account:
+
+    python run_alpha_research.py smoke-test
+
+It compiles and simulates:
+
+    rank(reverse(ts_zscore(vec_avg(nws18_qep), 20)))
+
+The full result is saved to
+`research_runs/test_simulation_result.json`. When `SUPABASE_URL` and
+`SUPABASE_SERVICE_ROLE_KEY` are configured, future runs use the normalized
+Supabase schema and native embedding function; otherwise the orchestrator retains
+an append-only local JSONL audit trail.
+
+See `docs/LLM_ALPHA_AUTHORING_GUIDE.md` for the exact hypothesis, retrieval,
+typed-expression, validation, evaluation, and storage contract an LLM must
+follow. The completed sample and its rejected metrics are documented in
+`docs/TEST_SIMULATION_REPORT.md`. Recurring lessons and the post-run review
+template live in `docs/POST_ACTION_REVIEW.md`.

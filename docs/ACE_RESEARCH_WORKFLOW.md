@@ -481,20 +481,21 @@ overlap is not the same as correlated alpha behavior.
 
 The Supabase schema is split into:
 
-- `supabase_schema.sql`: run, hypothesis, candidate, simulation, evaluation,
+- `sql/01_schema.sql`: run, hypothesis, candidate, simulation, evaluation,
   test, yearly-stat, and event lineage.
-- `supabase_research_memory.sql`: controlled taxonomy, hybrid retrieval,
+- `sql/02_research_memory.sql`: controlled taxonomy, hybrid retrieval,
   vector storage, and hypothesis/area scorecards.
-- `supabase_simulation_settings.sql`: normalized candidate settings,
+- `sql/03_simulation_settings.sql`: normalized candidate settings,
   evidence-labelled recommendations, and hypothesis-level setting scorecards.
-- `supabase_progress_notifications.sql`: permanent idempotent generation
+- `sql/04_progress_notifications.sql`: permanent idempotent generation
   counters and successful Telegram-delivery checkpoints.
-- `supabase_progress_counter_fix.sql`: separate simulation-attempt identity
+- `sql/05_progress_counter_fix.sql`: separate simulation-attempt identity
   from unique generated-alpha identity.
-- `supabase_storage_optimization.sql`: compressed private raw archives and
+- `sql/06_storage_optimization.sql`: compressed private raw archives and
   compact queryable simulation rows.
-- `supabase_native_embeddings.sql`: 384-dimensional Supabase `gte-small`
+- `sql/07_native_embeddings.sql`: 384-dimensional Supabase `gte-small`
   research memory.
+- `sql/08_campaigns.sql`: campaign records and candidate iteration lineage.
 
 Security rules:
 
@@ -596,14 +597,14 @@ request never advances the checkpoint and never fails the research run.
 ### Retrieve or refresh account catalogs
 
 ```bash
-.venv/bin/python generate_operator_reference.py
-.venv/bin/python dataset_fields.py news18
+.venv/bin/python run_alpha_research.py refresh-operators
+.venv/bin/python run_alpha_research.py fetch-fields news18
 ```
 
 ### Run tests
 
 ```bash
-.venv/bin/python -m unittest discover -p 'test_*.py' -v
+.venv/bin/python -m unittest discover -s tests -t . -v
 ```
 
 ## AI operating contract
@@ -676,18 +677,19 @@ Outstanding operational work:
 |---|---|
 | `docs/ACE_RESEARCH_WORKFLOW.md` | This user and AI orientation document |
 | `README.md` | Installation, configuration, and command reference |
-| `handoff.md` | Current state, completed work, cautions, and next actions |
+| `docs/archive/` | Dated handoff notes from earlier development sessions (historical) |
 | `docs/LLM_ALPHA_AUTHORING_GUIDE.md` | Strict hypothesis and expression authoring contract |
 | `docs/POST_ACTION_REVIEW.md` | Living pitfalls, completed reviews, and action register |
 | `docs/TEST_SIMULATION_REPORT.md` | Interpretation of the completed live smoke test |
 | `docs/SUPABASE_ALPHA_RESULTS.md` | Database table and query reference |
-| `supabase_schema.sql` | Base normalized research schema |
-| `supabase_research_memory.sql` | Taxonomy, vector memory, retrieval, and scorecards |
-| `supabase_simulation_settings.sql` | Normalized settings, controlled recommendation evidence, and setting scorecards |
-| `supabase_progress_notifications.sql` | Permanent generation counters and notification checkpoints |
-| `supabase_progress_counter_fix.sql` | Separate identities for simulation attempts and unique alpha IDs |
-| `supabase_storage_optimization.sql` | Compressed cold archives and compact hot Postgres rows |
-| `supabase_native_embeddings.sql` | Supabase-native 384-dimensional embedding migration |
+| `sql/01_schema.sql` | Base normalized research schema |
+| `sql/02_research_memory.sql` | Taxonomy, vector memory, retrieval, and scorecards |
+| `sql/03_simulation_settings.sql` | Normalized settings, controlled recommendation evidence, and setting scorecards |
+| `sql/04_progress_notifications.sql` | Permanent generation counters and notification checkpoints |
+| `sql/05_progress_counter_fix.sql` | Separate identities for simulation attempts and unique alpha IDs |
+| `sql/06_storage_optimization.sql` | Compressed cold archives and compact hot Postgres rows |
+| `sql/07_native_embeddings.sql` | Supabase-native 384-dimensional embedding migration |
+| `sql/08_campaigns.sql` | Campaign table and candidate lineage columns |
 | `supabase/functions/research-embed/index.ts` | Private built-in `gte-small` inference endpoint |
 | `alpha_orchestrator/progress.py` | Telegram cadence, formatting, delivery, and retry behavior |
 | `alpha_orchestrator/manager.py` | Planner tools and orchestration state machine |
@@ -697,7 +699,8 @@ Outstanding operational work:
 | `alpha_orchestrator/brain.py` | Simulation budgets, BRAIN execution, and evaluation |
 | `alpha_orchestrator/repository.py` | Supabase persistence and local JSONL fallback |
 | `alpha_orchestrator/research_memory.py` | Canonical memory content and embeddings |
-| `alpha_orchestrator/cli.py` | User commands |
+| `alpha_orchestrator/cli.py` | The single command-line entry point (`run_alpha_research.py`) |
+| `alpha_orchestrator/doctor.py` | Offline readiness check behind the `doctor` command |
 | `research_runs/` | Local reports and append-only fallback events |
 
 Every terminal research or campaign command writes a JSON report whether it
