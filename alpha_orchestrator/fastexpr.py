@@ -64,7 +64,9 @@ class FastExprCompiler:
         self,
         candidate: AlphaCandidate,
     ) -> tuple[AlphaCandidate, list[str]]:
-        """Remove identity-like vec reducers applied directly to scalar fields."""
+        """Fix vector reducers: add vec_avg around raw VECTOR inputs to
+        scalar operators, and remove identity-like reducers applied directly
+        to scalar fields."""
 
         repairs: list[str] = []
 
@@ -74,6 +76,34 @@ class FastExprCompiler:
                 deep=True,
                 update={"arguments": repaired_arguments},
             )
+            if (
+                repaired_node.kind == "operator"
+                and repaired_node.operator
+                and not repaired_node.operator.startswith("vec_")
+                and "vec_avg" in self.operator_map
+            ):
+                wrapped = []
+                for argument in repaired_arguments:
+                    field = (
+                        self.field_map.get(argument.field_id or "")
+                        if argument.kind == "field"
+                        else None
+                    )
+                    if field is not None and field.type.upper() == "VECTOR":
+                        repairs.append(
+                            f"added vec_avg around VECTOR field "
+                            f"{argument.field_id} inside "
+                            f"{repaired_node.operator}"
+                        )
+                        argument = ExpressionNode(
+                            kind="operator",
+                            operator="vec_avg",
+                            arguments=[argument],
+                        )
+                    wrapped.append(argument)
+                repaired_node = repaired_node.model_copy(
+                    update={"arguments": wrapped}
+                )
             if (
                 repaired_node.kind == "operator"
                 and repaired_node.operator in SCALAR_IDENTITY_VECTOR_REDUCERS
@@ -158,6 +188,10 @@ class FastExprCompiler:
             value = node.literal
             if isinstance(value, bool):
                 text = str(value).lower()
+            elif isinstance(value, str) and value.strip().lower() in BUILTIN_FIELDS:
+                # BRAIN takes group names as bare identifiers, not strings.
+                text = value.strip().lower()
+                return _NodeResult(text, "GROUP", 1, 1, set(), set())
             elif isinstance(value, str):
                 text = json.dumps(value)
             else:
@@ -235,7 +269,16 @@ class FastExprCompiler:
                 )
             output_type = "MATRIX"
 
-        text = f"{operator_name}({', '.join(child.text for child in children)})"
+        names = self._keyword_parameter_names(operator)
+        rendered = [
+            (
+                f"{names[index]}={child.text}"
+                if index < len(names) and names[index]
+                else child.text
+            )
+            for index, child in enumerate(children)
+        ]
+        text = f"{operator_name}({', '.join(rendered)})"
         return _NodeResult(
             text=text,
             value_type=output_type,
@@ -246,6 +289,38 @@ class FastExprCompiler:
                 *(child.operators for child in children)
             ),
         )
+
+    @staticmethod
+    def _signature_parameters(operator: OperatorRecord) -> list[str] | None:
+        if not operator.definitions:
+            return None
+        match = re.search(
+            rf"\b{re.escape(operator.name)}\s*\((.*?)\)",
+            operator.definitions[0],
+        )
+        if not match:
+            return None
+        return [part.strip() for part in match.group(1).split(",") if part.strip()]
+
+    @classmethod
+    def _keyword_parameter_names(cls, operator: OperatorRecord) -> list[str | None]:
+        """Name of each parameter BRAIN expects as ``name=value``, else None.
+
+        BRAIN rejects optional parameters passed positionally, for example
+        ``winsorize(x, 4)``; it needs ``winsorize(x, std=4)``.
+        """
+
+        parameters = cls._signature_parameters(operator)
+        if not parameters or any("..." in part for part in parameters):
+            return []
+        names: list[str | None] = []
+        for part in parameters:
+            if "=" in part:
+                name = part.split("=", 1)[0].strip()
+                names.append(name if SAFE_IDENTIFIER.fullmatch(name) else None)
+            else:
+                names.append(None)
+        return names
 
     @staticmethod
     def _validate_argument_count(operator: OperatorRecord, actual: int) -> None:

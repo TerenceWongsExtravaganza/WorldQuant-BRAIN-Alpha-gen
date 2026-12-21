@@ -1958,16 +1958,53 @@ class AlphaResearchOrchestrator:
                         batch_size=planning_size,
                     )
 
-                report = self.execute_proposal(
-                    campaign_idea,
-                    proposal,
-                    simulate=True,
-                    campaign_id=campaign.id,
-                    iteration_number=iteration,
-                    excluded_expression_hashes=seen_expression_hashes,
-                    spare_candidates=spare,
-                    max_compiled=batch_size,
-                )
+                try:
+                    report = self.execute_proposal(
+                        campaign_idea,
+                        proposal,
+                        simulate=True,
+                        campaign_id=campaign.id,
+                        iteration_number=iteration,
+                        excluded_expression_hashes=seen_expression_hashes,
+                        spare_candidates=spare,
+                        max_compiled=batch_size,
+                    )
+                except ExpressionValidationError as compile_error:
+                    failed_round = self.last_report
+                    if failed_round is None or failed_round.compiled:
+                        raise
+                    # Every candidate failed local validation, so nothing
+                    # was simulated. Keep the errors as feedback and replan
+                    # in the next round instead of ending the campaign.
+                    campaign_report.rounds.append(failed_round)
+                    campaign_report.planning_failures.append(
+                        {
+                            "iteration": iteration,
+                            "status": "COMPILE_FAILED",
+                            "error": str(compile_error),
+                            "compile_errors": dict(
+                                failed_round.compile_errors
+                            ),
+                        }
+                    )
+                    logger.warning(
+                        "Campaign round %s compiled no candidates; "
+                        "replanning with the errors as feedback: %s",
+                        iteration,
+                        compile_error,
+                    )
+                    self.live_progress.update(
+                        phase="planning_recovery",
+                        detail=(
+                            f"Round {iteration}: no candidate compiled; "
+                            "replanning with the errors"
+                        ),
+                    )
+                    if campaign.root_hypothesis_id is None:
+                        campaign.root_hypothesis_id = root_hypothesis.id
+                    campaign.rounds_completed = iteration
+                    self._touch_campaign(campaign)
+                    continue
                 if planning_diagnostics:
                     report.planning_diagnostics = planning_diagnostics
                     self.repository.save_event(
@@ -2223,11 +2260,24 @@ class AlphaResearchOrchestrator:
         parents = refinement_parents(rows)
         refine = refinement_slots(batch_size, has_parents=bool(parents))
         explore = batch_size - refine
-        compile_errors = [
-            error
-            for report in campaign_report.rounds
-            for error in report.compile_errors
-        ][-10:]
+        compile_errors = []
+        for report in campaign_report.rounds:
+            names = {
+                item.id: item.name
+                for item in (report.proposal.candidates if report.proposal else [])
+            }
+            for candidate_id, error in report.compile_errors.items():
+                compile_errors.append(
+                    {"candidate": names.get(candidate_id, candidate_id), "error": error}
+                )
+        compile_errors = compile_errors[-12:]
+        tested_expressions = sorted(
+            {
+                item.fastexpr
+                for report in campaign_report.rounds
+                for item in report.compiled
+            }
+        )
         warning = direction_warning(rows)
         parent_lines = "\n".join(
             f"- {row['candidate_id']}: {row['fastexpr']}\n"
@@ -2271,7 +2321,11 @@ class AlphaResearchOrchestrator:
             + "\n\nGrounded catalog from earlier rounds (already verified, "
             "no need to search again):\n"
             + json.dumps(grounded_catalog(campaign_report), allow_nan=False)
-            + "\n\nRecent compile errors to avoid:\n"
+            + "\n\nAlready tested expressions. Do NOT propose any of "
+            "these again, even with a new name:\n"
+            + json.dumps(tested_expressions, allow_nan=False)
+            + "\n\nRecent compile errors to avoid (these candidates were "
+            "never simulated):\n"
             + json.dumps(compile_errors, allow_nan=False, default=str)
             + "\n\nPreviously simulated expression hashes:\n"
             + json.dumps(sorted(seen_expression_hashes))

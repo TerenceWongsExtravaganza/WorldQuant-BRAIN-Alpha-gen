@@ -59,7 +59,7 @@ Everything runs through one command:
 | 5. Learn from history | `memory-search`, `area-scorecards`, `settings-scorecards`, `progress` | No (Supabase) |
 
 To research another market, pass it explicitly, for example
-`campaign-discover --simulate --region CHN --universe TOP2000A`. Anything you
+`campaign-discover --simulate --region CHN --universe TOP2000U`. Anything you
 pass (`--instrument-type`, `--region`, `--universe`, `--delay`) is locked and
 the planner cannot change it; anything you leave out it may choose. Run
 `regions` to see the valid combinations. The field cache ships with USA only,

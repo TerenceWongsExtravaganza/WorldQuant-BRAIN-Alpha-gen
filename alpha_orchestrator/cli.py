@@ -464,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
             print("BRAIN returned no simulation contexts for this account.")
             return 1
         print("Pass these to research, discover, campaign or campaign-discover,")
-        print("for example: --region CHN --universe TOP2000A --delay 1\n")
+        print("for example: --region CHN --universe TOP2000U --delay 1\n")
         for _, row in frame.sort_values(
             ["InstrumentType", "Region", "Delay"]
         ).iterrows():

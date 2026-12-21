@@ -157,7 +157,43 @@ def differing_tunable_settings(
     ]
 
 
-class SettingsRecommendation(BaseModel):
+
+class _TrimsOverlongText(BaseModel):
+    """Trim provider text and lists to their declared maximum length.
+
+    A model that writes one 1,200-character narrative field should not
+    discard an otherwise valid research plan. Only free-text and list fields
+    with a ``max_length`` are trimmed; every other rule still applies.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _trim_overlong(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        trimmed = dict(value)
+        for name, info in cls.model_fields.items():
+            if name not in trimmed or name == "alternatives":
+                continue
+            limit = next(
+                (
+                    getattr(item, "max_length", None)
+                    for item in info.metadata
+                    if getattr(item, "max_length", None) is not None
+                ),
+                None,
+            )
+            item = trimmed[name]
+            if limit is None:
+                continue
+            if isinstance(item, str) and len(item) > limit:
+                trimmed[name] = item[: max(0, limit - 3)].rstrip() + "..."
+            elif isinstance(item, list) and len(item) > limit:
+                trimmed[name] = item[:limit]
+        return trimmed
+
+
+class SettingsRecommendation(_TrimsOverlongText):
     """Evidence-aware baseline plus controlled one-factor alternatives."""
 
     baseline: BrainConfig
@@ -189,7 +225,7 @@ class SettingsRecommendation(BaseModel):
         return self
 
 
-class HypothesisSpec(BaseModel):
+class HypothesisSpec(_TrimsOverlongText):
     id: str = Field(default_factory=lambda: str(uuid4()))
     title: str = Field(min_length=3, max_length=200)
     economic_rationale: str = Field(min_length=20)
@@ -251,7 +287,7 @@ class ExpressionNode(BaseModel):
         return self
 
 
-class AlphaCandidate(BaseModel):
+class AlphaCandidate(_TrimsOverlongText):
     id: str = Field(default_factory=lambda: str(uuid4()))
     hypothesis_id: str = ""
     name: str = Field(min_length=3, max_length=200)

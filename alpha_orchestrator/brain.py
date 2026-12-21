@@ -136,21 +136,58 @@ class BrainExecutor:
             alpha_payloads.append(payload)
             by_expression[item.fastexpr] = item
 
+        simulation_config = {
+            **ace.DEFAULT_CONFIG,
+            "get_stats": include_yearly_stats,
+            "check_self_corr": include_correlations,
+            "check_prod_corr": include_correlations,
+        }
         results = ace.simulate_alpha_list_multi(
             self.session,
             alpha_payloads,
             limit_of_concurrent_simulations=self.policy.max_concurrent_simulations,
             limit_of_multi_simulations=self.policy.max_multi_simulation_size,
-            simulation_config={
-                **ace.DEFAULT_CONFIG,
-                "get_stats": include_yearly_stats,
-                "check_self_corr": include_correlations,
-                "check_prod_corr": include_correlations,
-            },
+            simulation_config=simulation_config,
             progress_callback=progress_callback,
             show_progress=progress_callback is None,
         )
+        outcomes = self._outcomes(results, by_expression)
 
+        # BRAIN cancels every alpha in a multi-simulation when one of them is
+        # invalid. Retry the alphas that produced no result one at a time,
+        # once, so a single bad expression cannot waste its whole batch.
+        succeeded = {
+            item.candidate_id for item in outcomes if item.success
+        }
+        retry = [
+            payload
+            for payload, item in zip(alpha_payloads, compiled)
+            if item.candidate.id not in succeeded
+        ]
+        if retry and len(compiled) > 1:
+            retried = self._outcomes(
+                ace.simulate_alpha_list(
+                    self.session,
+                    retry,
+                    limit_of_concurrent_simulations=(
+                        self.policy.max_concurrent_simulations
+                    ),
+                    simulation_config=simulation_config,
+                    show_progress=False,
+                ),
+                by_expression,
+            )
+            replaced = {item.candidate_id: item for item in retried}
+            outcomes = [
+                replaced.pop(item.candidate_id, item) for item in outcomes
+            ] + list(replaced.values())
+        return outcomes
+
+    @staticmethod
+    def _outcomes(
+        results: list[dict[str, Any]],
+        by_expression: dict[str, CompiledCandidate],
+    ) -> list[SimulationOutcome]:
         outcomes: list[SimulationOutcome] = []
         for result in results:
             simulate_data = result.get("simulate_data") or {}

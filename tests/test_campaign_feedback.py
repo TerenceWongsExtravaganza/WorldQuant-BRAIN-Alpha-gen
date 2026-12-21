@@ -441,3 +441,156 @@ class LockedContextTests(unittest.TestCase):
         self.assertEqual(
             pinned.hypothesis.settings_recommendation.baseline.region, "CHN"
         )
+
+
+class CompilerSyntaxTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        catalog = CatalogService()
+        cls.compiler = FastExprCompiler(
+            operators=catalog.operators, fields=catalog.fields
+        )
+
+    def compile(self, expression):
+        return self.compiler.compile(candidate(expression)).fastexpr
+
+    def test_optional_parameters_are_named(self):
+        text = self.compile(operator("winsorize", OTHER, literal(4)))
+        self.assertTrue(text.startswith("winsorize(ts_mean("), text)
+        self.assertTrue(text.endswith(", std=4)"), text)
+        backfilled = self.compile(operator("ts_backfill", OTHER, literal(20)))
+        self.assertTrue(backfilled.endswith(", lookback=20)"), backfilled)
+        decayed = self.compile(operator("ts_decay_linear", OTHER, literal(5)))
+        self.assertTrue(decayed.endswith(", 5)"), decayed)
+
+    def test_group_names_are_bare_identifiers(self):
+        text = self.compile(
+            operator("group_neutralize", OTHER, literal("subindustry"))
+        )
+        self.assertTrue(text.endswith(", subindustry)"), text)
+
+    def test_missing_vector_reducer_is_added_by_repair(self):
+        raw = candidate(operator("ts_zscore", field("nws18_qep"), literal(20)))
+        with self.assertRaises(Exception):
+            self.compiler.compile(raw)
+        repaired, repairs = self.compiler.repair_redundant_vector_reducers(raw)
+        self.assertTrue(repairs)
+        self.assertEqual(
+            self.compiler.compile(repaired).fastexpr,
+            "ts_zscore(vec_avg(nws18_qep), 20)",
+        )
+
+
+class OverlongTextTests(unittest.TestCase):
+    def test_overlong_narrative_is_trimmed_not_rejected(self):
+        payload = hypothesis().model_dump(mode="json")
+        payload["novelty_statement"] = "x" * 1500
+        payload["data_concepts"] = [f"concept {i}" for i in range(20)]
+        restored = HypothesisSpec.model_validate(payload)
+        self.assertEqual(len(restored.novelty_statement), 1000)
+        self.assertEqual(len(restored.data_concepts), 12)
+
+
+class CancelledBatchRetryTests(unittest.TestCase):
+    def test_alphas_cancelled_by_a_bad_neighbour_are_retried_alone(self):
+        import sys
+        import types
+
+        from alpha_orchestrator.brain import BrainExecutor
+        from alpha_orchestrator.models import SimulationPolicy
+
+        catalog = CatalogService()
+        compiler = FastExprCompiler(operators=catalog.operators, fields=catalog.fields)
+        good, bad = candidate(OTHER, name="Good"), candidate(SIGNAL, name="Bad")
+        good_text = compiler.compile(good).fastexpr
+        calls = {}
+
+        fake = types.ModuleType("ace_lib")
+        fake.DEFAULT_CONFIG = {}
+        fake.generate_alpha = lambda regular, **kwargs: {"type": "REGULAR", "regular": regular}
+
+        def multi(session, payloads, **kwargs):
+            calls["multi"] = len(payloads)
+            return [{"alpha_id": None, "simulate_data": item} for item in payloads]
+
+        def single(session, payloads, **kwargs):
+            calls["single"] = [item["regular"] for item in payloads]
+            return [
+                {
+                    "alpha_id": "ok" if item["regular"] == good_text else None,
+                    "simulate_data": item,
+                    "is_stats": [{"sharpe": 1.0}] if item["regular"] == good_text else None,
+                }
+                for item in payloads
+            ]
+
+        fake.simulate_alpha_list_multi = multi
+        fake.simulate_alpha_list = single
+        executor = BrainExecutor(
+            session=object(),
+            compiler=compiler,
+            policy=SimulationPolicy(max_candidates_per_run=2),
+        )
+        with patch.dict(sys.modules, {"ace_lib": fake}):
+            outcomes = executor.simulate([good, bad])
+
+        self.assertEqual(calls["multi"], 2)
+        self.assertEqual(len(calls["single"]), 2)
+        by_id = {item.candidate_id: item for item in outcomes}
+        self.assertTrue(by_id[good.id].success)
+        self.assertFalse(by_id[bad.id].success)
+        self.assertEqual(len(outcomes), 2)
+
+
+class CompileFailedRoundTests(unittest.TestCase):
+    def test_campaign_replans_after_a_round_that_compiles_nothing(self):
+        from alpha_orchestrator.fastexpr import ExpressionValidationError
+        from alpha_orchestrator.models import CampaignPolicy
+
+        orchestrator = AlphaResearchOrchestrator(
+            catalog=CatalogService(), repository=Mock()
+        )
+        first = ResearchProposal(
+            hypothesis=hypothesis(budget=2), candidates=[candidate(SIGNAL)]
+        )
+        second = ResearchProposal(
+            hypothesis=hypothesis(budget=2), candidates=[candidate(OTHER)]
+        )
+        calls = []
+
+        def execute(idea, proposal, **kwargs):
+            calls.append(kwargs["iteration_number"])
+            report = ResearchReport(
+                run=ResearchRun(
+                    idea=idea,
+                    campaign_id=kwargs["campaign_id"],
+                    iteration_number=kwargs["iteration_number"],
+                ),
+                proposal=proposal,
+            )
+            orchestrator.last_report = report
+            if len(calls) == 1:
+                report.compile_errors[proposal.candidates[0].id] = (
+                    "ts_zscore cannot consume raw VECTOR fields: x"
+                )
+                raise ExpressionValidationError("no candidate passed")
+            return report
+
+        orchestrator.execute_proposal = Mock(side_effect=execute)
+        with patch(
+            "alpha_orchestrator.manager.AlphaResearchPlanner.plan",
+            side_effect=[first, second],
+        ) as planner:
+            result = orchestrator.run_campaign(
+                "Test news overreaction",
+                campaign_policy=CampaignPolicy(
+                    batch_size=1,
+                    max_rounds=2,
+                    max_total_simulations=4,
+                    stop_after_stalled_rounds=3,
+                ),
+            )
+
+        self.assertEqual(calls, [1, 2])
+        self.assertEqual(result.planning_failures[0]["status"], "COMPILE_FAILED")
+        self.assertIn("raw VECTOR", planner.call_args_list[1].args[0])
