@@ -156,3 +156,40 @@ class SessionPersistenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionTimeoutCheckTests(unittest.TestCase):
+    def test_rate_limited_check_is_retried_not_treated_as_expired(self):
+        import ace_lib as ace
+
+        class Response:
+            def __init__(self, status, body, headers=None):
+                self.status_code = status
+                self._body = body
+                self.headers = headers or {}
+
+            def json(self):
+                if self._body is None:
+                    raise ValueError("no json")
+                return self._body
+
+        answers = [
+            Response(429, None, {"Retry-After": "1"}),
+            Response(200, {"token": {"expiry": 9000}}),
+        ]
+
+        class Session:
+            def get(self, url):
+                return answers.pop(0)
+
+        with patch.object(ace.time, "sleep"):
+            self.assertEqual(ace.check_session_timeout(Session()), 9000)
+
+    def test_unauthorized_means_expired(self):
+        import ace_lib as ace
+
+        class Session:
+            def get(self, url):
+                return type("R", (), {"status_code": 401, "headers": {}})()
+
+        self.assertEqual(ace.check_session_timeout(Session()), 0)

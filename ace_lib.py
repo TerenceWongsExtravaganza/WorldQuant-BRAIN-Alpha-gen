@@ -472,12 +472,36 @@ def check_session_timeout(s: SingleSession) -> int:
     """
 
     authentication_url = brain_api_url + "/authentication"
-    try:
-        result = s.get(authentication_url).json()["token"]["expiry"]
-        logger.debug(f"Session (ID: {id(s)}) timeout check result: {result}")
-        return result
-    except Exception:
-        return 0
+    # A rate-limited or flaky answer is not an expired session: treating it
+    # as one forced a needless re-login (and a biometric prompt) while many
+    # simulation threads were polling. Retry those; only a 401/403 or a
+    # readable expiry decides.
+    for attempt in range(5):
+        try:
+            response = s.get(authentication_url)
+        except Exception as exc:
+            logger.warning("Session check failed (%s); retrying", exc)
+            time.sleep(2 * (attempt + 1))
+            continue
+        if response.status_code in (401, 403):
+            return 0
+        try:
+            result = response.json()["token"]["expiry"]
+            logger.debug(f"Session (ID: {id(s)}) timeout check result: {result}")
+            return result
+        except Exception:
+            retry_after = response.headers.get("Retry-After")
+            try:
+                wait = float(retry_after) if retry_after else 2.0 * (attempt + 1)
+            except ValueError:
+                wait = 2.0 * (attempt + 1)
+            logger.warning(
+                "Session check returned status %s without an expiry; retrying in %.0fs",
+                response.status_code,
+                wait,
+            )
+            time.sleep(min(max(wait, 0.5), 30))
+    return 0
 
 
 def generate_alpha(
