@@ -562,6 +562,10 @@ class CancelledBatchRetryTests(unittest.TestCase):
         other = {"regular": "rank(close)", "settings": {"region": "USA", "decay": 4}}
         self.assertEqual(_simulation_key(base), _simulation_key(same))
         self.assertNotEqual(_simulation_key(base), _simulation_key(other))
+        # BRAIN echoes settings without testPeriod; the key must still match.
+        sent = {"regular": "rank(close)", "settings": {"region": "USA", "testPeriod": "P0Y"}}
+        echoed = {"regular": "rank(close)", "settings": {"region": "USA"}}
+        self.assertEqual(_simulation_key(sent), _simulation_key(echoed))
 
 
 class CompileFailedRoundTests(unittest.TestCase):
@@ -682,6 +686,18 @@ class CorrelationGateTests(unittest.TestCase):
         decision = DeterministicEvaluator().evaluate(outcome)
         self.assertFalse(decision.accepted)
         self.assertTrue(any("timed out" in reason for reason in decision.reasons))
+
+    def test_brain_pending_checks_do_not_block_acceptance(self):
+        from alpha_orchestrator.brain import DeterministicEvaluator
+
+        outcome = self._alpha("good", 1.6)
+        outcome.tests += [
+            {"name": "DATA_DIVERSITY", "result": "PENDING"},
+            {"name": "REGULAR_SUBMISSION", "result": "PENDING"},
+            {"name": "SELF_CORRELATION", "result": "PASS", "value": 0.2},
+            {"name": "PROD_CORRELATION", "result": "PASS", "value": 0.3},
+        ]
+        self.assertTrue(DeterministicEvaluator().evaluate(outcome).accepted)
 
     def test_correlation_polling_stops_at_its_time_limit(self):
         import ace_lib

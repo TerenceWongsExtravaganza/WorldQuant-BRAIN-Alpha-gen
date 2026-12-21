@@ -87,8 +87,8 @@ _KEY_SETTINGS = (
     "pasteurization",
     "nanHandling",
     "maxTrade",
-    "testPeriod",
 )
+# testPeriod is left out: BRAIN does not echo it back in simulate results.
 
 
 def _simulation_key(simulate_data: dict[str, Any]) -> str:
@@ -389,7 +389,11 @@ class DeterministicEvaluator:
         for test in outcome.tests:
             name = str(test.get("name", "")).upper()
             value = test.get("value")
-            if str(test.get("result", "")).upper() == "PENDING":
+            # BRAIN always lists checks such as DATA_DIVERSITY as PENDING;
+            # only a correlation check that timed out blocks acceptance.
+            if name in {"SELF_CORRELATION", "PROD_CORRELATION"} and str(
+                test.get("result", "")
+            ).upper() == "PENDING":
                 reasons.append(
                     f"{name.lower().replace('_', ' ')} check timed out; "
                     "re-check it on BRAIN before submitting"
