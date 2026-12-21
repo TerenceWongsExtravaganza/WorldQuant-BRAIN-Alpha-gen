@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import os
-from typing import Any, Iterable
+from typing import Any
 
 from .models import (
     CampaignReport,
@@ -103,10 +103,32 @@ def yearly_sharpes(outcome: SimulationOutcome | None) -> list[float]:
     return values
 
 
+def risk_neutralized_sharpe(metrics: dict[str, Any]) -> float | None:
+    section = metrics.get("riskNeutralized")
+    if isinstance(section, dict):
+        return _number(section.get("sharpe"))
+    return None
+
+
+def holdings(metrics: dict[str, Any]) -> int | None:
+    longs = _number(metrics.get("longCount"))
+    shorts = _number(metrics.get("shortCount"))
+    if longs is None or shorts is None:
+        return None
+    return int(longs + shorts)
+
+
+def universe_size(universe: str | None) -> int | None:
+    digits = "".join(char for char in str(universe or "") if char.isdigit())
+    return int(digits) if digits else None
+
+
 def diagnose(
     decision: EvaluationDecision,
     outcome: SimulationOutcome | None,
     thresholds: EvaluationThresholds | None = None,
+    *,
+    universe: str | None = None,
 ) -> list[str]:
     """Map each measured weakness to the lever that usually addresses it."""
 
@@ -161,14 +183,33 @@ def diagnose(
             "works only in large names: try group_neutralize or group_rank "
             "by industry/subindustry, or a liquidity-aware universe"
         )
-    if checks & {"CONCENTRATED_WEIGHT"}:
+    held = holdings(metrics)
+    size = universe_size(universe)
+    thin = held is not None and size is not None and held < 0.6 * size
+    if thin or checks & {"LOW_COVERAGE"}:
+        coverage = f"holds only {held} of {size} names" if thin else "sparse data"
+        advice.append(
+            f"{coverage}: fill gaps with ts_backfill(x, 20-60) or "
+            "group_backfill before ranking; this is usually what causes "
+            "CONCENTRATED_WEIGHT"
+        )
+    elif checks & {"CONCENTRATED_WEIGHT"}:
         advice.append(
             "weights too concentrated: wrap in rank, winsorize, or lower "
             "truncation"
         )
-    if checks & {"LOW_COVERAGE"}:
+    neutral_sharpe = risk_neutralized_sharpe(metrics)
+    if (
+        sharpe is not None
+        and neutral_sharpe is not None
+        and sharpe >= 0.5
+        and neutral_sharpe < 0.5 * sharpe
+    ):
         advice.append(
-            "sparse data: apply ts_backfill(x, 20-60) or group_backfill"
+            f"risk-neutralized Sharpe is only {neutral_sharpe:.2f}: most of "
+            "the return is common risk-factor exposure; isolate the "
+            "idiosyncratic part (group_neutralize by subindustry, or "
+            "subtract the group mean) instead of strengthening the raw signal"
         )
     self_corr = _test_value(outcome, "SELF_CORRELATION")
     prod_corr = _test_value(outcome, "PROD_CORRELATION")
@@ -208,6 +249,7 @@ def result_rows(
     """One compact row per simulated candidate, best first."""
 
     rows: list[dict[str, Any]] = []
+    flipped = sign_flip_lineage(campaign_report)
     for report in campaign_report.rounds:
         candidates = {
             item.id: item
@@ -227,6 +269,7 @@ def result_rows(
             metrics = decision.metrics
             rows.append(
                 {
+                    "in_sign_flip_lineage": decision.candidate_id in flipped,
                     "iteration": report.run.iteration_number,
                     "candidate_id": decision.candidate_id,
                     "parent_candidate_id": (
@@ -244,6 +287,10 @@ def result_rows(
                     "accepted": decision.accepted,
                     "score": round(float(score(decision)), 3),
                     "sharpe": _round(_metric(metrics, "sharpe")),
+                    "risk_neutralized_sharpe": _round(
+                        risk_neutralized_sharpe(metrics)
+                    ),
+                    "holdings": holdings(metrics),
                     "fitness": _round(_metric(metrics, "fitness")),
                     "turnover": _round(_metric(metrics, "turnover")),
                     "returns": _round(_metric(metrics, "returns")),
@@ -256,11 +303,59 @@ def result_rows(
                     ),
                     "failed_checks": failed_checks(outcome),
                     "yearly_sharpe": yearly_sharpes(outcome),
-                    "diagnosis": diagnose(decision, outcome, thresholds),
+                    "diagnosis": diagnose(
+                        decision,
+                        outcome,
+                        thresholds,
+                        universe=(
+                            candidate.settings.universe if candidate else None
+                        ),
+                    ),
                 }
             )
     rows.sort(key=lambda row: row["score"], reverse=True)
     return rows[:MAX_TABLE_ROWS]
+
+
+def sign_flip_lineage(campaign_report: CampaignReport) -> set[str]:
+    """Candidate IDs that are sign flips or descend from one."""
+
+    parents: dict[str, str | None] = {}
+    flips: set[str] = set()
+    for report in campaign_report.rounds:
+        for candidate in report.proposal.candidates if report.proposal else []:
+            parents[candidate.id] = candidate.parent_candidate_id
+            if candidate.variation_type == "sign_flip":
+                flips.add(candidate.id)
+    lineage: set[str] = set()
+    for candidate_id in parents:
+        current: str | None = candidate_id
+        seen: set[str] = set()
+        while current and current not in seen:
+            if current in flips:
+                lineage.add(candidate_id)
+                break
+            seen.add(current)
+            current = parents.get(current)
+    return lineage
+
+
+def direction_warning(rows: list[dict[str, Any]]) -> str | None:
+    """Say so when the best results only exist with the sign inverted."""
+
+    best = refinement_parents(rows, limit=1)
+    if not best or not best[0]["in_sign_flip_lineage"]:
+        return None
+    if best[0]["sharpe"] is None or best[0]["sharpe"] <= 0:
+        return None
+    return (
+        "DIRECTION WARNING: the best result so far (Sharpe "
+        f"{best[0]['sharpe']}) comes from inverting the hypothesis's stated "
+        "direction, so the thesis as written is contradicted by the data. "
+        "Keep the empirically positive sign in every candidate; do not "
+        "reintroduce the original direction. Treat the stated direction as "
+        "falsified when interpreting this campaign."
+    )
 
 
 def refinement_parents(
@@ -301,6 +396,3 @@ def grounded_catalog(campaign_report: CampaignReport) -> dict[str, Any]:
         "operator_names": sorted(operators),
     }
 
-
-def contains_operator(fastexpr: str, names: Iterable[str]) -> bool:
-    return any(f"{name}(" in fastexpr for name in names)

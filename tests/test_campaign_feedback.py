@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 from alpha_orchestrator.campaign_feedback import (
     diagnose,
+    direction_warning,
     refinement_parents,
     refinement_slots,
     result_rows,
@@ -151,6 +152,46 @@ class DiagnosisTests(unittest.TestCase):
         advice = diagnose(decision("c", sharpe=1.1, fitness=0.6), outcome("c", "x"))
         self.assertTrue(any("fitness is low" in item for item in advice))
 
+    def test_factor_exposure_and_thin_coverage_are_named(self):
+        decided = decision("c", sharpe=0.9, fitness=0.8, turnover=0.1)
+        decided.metrics.update(
+            {
+                "longCount": 626,
+                "shortCount": 634,
+                "riskNeutralized": {"sharpe": 0.3},
+            }
+        )
+        advice = diagnose(
+            decided,
+            outcome("c", "x", [{"name": "CONCENTRATED_WEIGHT", "result": "FAIL"}]),
+            universe="TOP3000",
+        )
+        self.assertTrue(any("1260 of 3000" in item for item in advice))
+        self.assertTrue(any("ts_backfill" in item for item in advice))
+        self.assertTrue(any("risk-neutralized Sharpe is only 0.30" in item for item in advice))
+
+    def test_direction_warning_follows_sign_flip_lineage(self):
+        original = candidate(SIGNAL)
+        flipped = candidate(operator("reverse", SIGNAL)).model_copy(
+            update={"variation_type": "sign_flip", "parent_candidate_id": original.id}
+        )
+        child = candidate(operator("rank", operator("reverse", SIGNAL))).model_copy(
+            update={
+                "variation_type": "refine_promising",
+                "parent_candidate_id": flipped.id,
+            }
+        )
+        report = campaign_with(
+            [(original, -0.6, 0.2, []), (flipped, 0.6, 0.2, []), (child, 0.9, 0.2, [])]
+        )
+        rows = result_rows(report, score=campaign_candidate_score)
+        self.assertIn("DIRECTION WARNING", direction_warning(rows))
+
+        plain = campaign_with([(candidate(OTHER), 0.9, 0.2, [])])
+        self.assertIsNone(
+            direction_warning(result_rows(plain, score=campaign_candidate_score))
+        )
+
     def test_refinement_split(self):
         self.assertEqual(refinement_slots(8, has_parents=True), 5)
         self.assertEqual(refinement_slots(1, has_parents=True), 1)
@@ -197,6 +238,45 @@ class CampaignRoundTests(unittest.TestCase):
         query = _planning_memory_query(prompt)
         self.assertIn("News overreaction reverses", query)
         self.assertNotIn("REFINE", query)
+
+    def test_spare_candidates_fill_failed_slots_and_are_otherwise_unused(self):
+        from alpha_orchestrator.models import SimulationPolicy
+
+        orchestrator = AlphaResearchOrchestrator(
+            catalog=self.catalog,
+            repository=Mock(),
+            policy=SimulationPolicy(max_candidates_per_run=2),
+        )
+        broken = candidate(operator("group", OTHER), name="Broken")
+        proposal = ResearchProposal(
+            hypothesis=hypothesis(budget=3),
+            candidates=[
+                broken,
+                candidate(OTHER, name="First"),
+                candidate(SIGNAL, name="Spare"),
+            ],
+        )
+        report = orchestrator.execute_proposal(
+            "idea", proposal, spare_candidates=1, max_compiled=2
+        )
+        self.assertEqual(len(report.compiled), 2)
+        self.assertIn(broken.id, report.compile_errors)
+
+        healthy = ResearchProposal(
+            hypothesis=hypothesis(budget=3),
+            candidates=[
+                candidate(OTHER, name="First"),
+                candidate(SIGNAL, name="Second"),
+                candidate(operator("rank", OTHER), name="Spare"),
+            ],
+        )
+        report = orchestrator.execute_proposal(
+            "idea", healthy, spare_candidates=1, max_compiled=2
+        )
+        self.assertEqual(
+            [item.candidate.name for item in report.compiled],
+            ["First", "Second"],
+        )
 
     def test_moderately_negative_sharpe_is_sign_flipped(self):
         parent = candidate(SIGNAL)

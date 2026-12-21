@@ -149,6 +149,17 @@ discovery (no scorecard, prior-research, or settings-bundle lookups) and gets:
 - the datasets, fields, and operators that already compiled, so it does not
   search for them again.
 
+The table also shows each candidate's risk-neutralized Sharpe and number of
+holdings, so the planner can tell when a result is mostly common risk-factor
+exposure or when thin data coverage is concentrating the weights. If the best
+result descends from a sign flip, the prompt carries a direction warning: the
+thesis as written is contradicted, and later candidates keep the empirically
+positive sign.
+
+Each round plans one spare candidate beyond the batch. It is simulated only
+when an earlier candidate fails to compile or repeats a tested expression, so
+those failures no longer leave a simulation slot empty.
+
 Two fixes are applied deterministically before the round runs. If a candidate
 produces Sharpe at or below `ALPHA_CAMPAIGN_SIGN_FLIP_SHARPE` (default
 `-0.5`), the next round tests `reverse(<parent expression>)` with the

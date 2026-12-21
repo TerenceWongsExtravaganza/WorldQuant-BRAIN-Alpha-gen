@@ -17,6 +17,7 @@ from uuid import uuid4
 from .brain import BrainExecutor, DeterministicEvaluator
 from .campaign_feedback import (
     SMOOTHING_WINDOWS,
+    direction_warning,
     grounded_catalog,
     refinement_parents,
     refinement_slots,
@@ -174,6 +175,11 @@ pass the selected instrument_type, region, universe, and delay so retrieved
 fields match the recommendation.
 
 """.lstrip()
+
+# Extra candidates a campaign round plans beyond what it simulates, so one
+# that fails compilation or duplicates an earlier expression does not leave a
+# simulation slot empty. Unused spares are never simulated.
+CAMPAIGN_SPARE_CANDIDATES = 1
 
 PLANNING_EXHAUSTED_SENTINEL = "__ALPHA_PLANNING_EXHAUSTED__"
 SIMULATION_SETTING_FIELDS = (
@@ -1775,6 +1781,7 @@ class AlphaResearchOrchestrator:
                     break
                 campaign_report.current_iteration = iteration
                 batch_size = min(policy.batch_size, remaining)
+                spare = CAMPAIGN_SPARE_CANDIDATES
                 self.live_progress.update(
                     phase="planning",
                     detail=(
@@ -1796,7 +1803,7 @@ class AlphaResearchOrchestrator:
                     self.repository,
                     config=self.config,
                     model=self.model,
-                    candidate_budget=batch_size,
+                    candidate_budget=batch_size + spare,
                 )
                 planning_input = (
                     campaign_idea
@@ -1805,6 +1812,7 @@ class AlphaResearchOrchestrator:
                         campaign_report,
                         root_hypothesis,
                         batch_size=batch_size,
+                        spare_candidates=spare,
                         best_candidate_id=best_candidate_id,
                         seen_expression_hashes=seen_expression_hashes,
                     )
@@ -1840,7 +1848,7 @@ class AlphaResearchOrchestrator:
                         self.repository,
                         config=self.config,
                         model=self.model,
-                        candidate_budget=retry_batch_size,
+                        candidate_budget=retry_batch_size + spare,
                     )
                     try:
                         planned_proposal = retry_planner.plan(
@@ -1878,9 +1886,10 @@ class AlphaResearchOrchestrator:
                         )
                         self._touch_campaign(campaign)
                         continue
+                planning_size = batch_size + spare
                 proposal = constrain_planner_proposal(
                     planned_proposal,
-                    batch_size,
+                    planning_size,
                 )
                 if root_hypothesis is None:
                     root_hypothesis = proposal.hypothesis.model_copy(deep=True)
@@ -1898,14 +1907,14 @@ class AlphaResearchOrchestrator:
                         proposal,
                         root_hypothesis,
                         iteration=iteration,
-                        batch_size=batch_size,
+                        batch_size=planning_size,
                     )
                 else:
                     proposal = self._prepare_campaign_proposal(
                         proposal,
                         root_hypothesis,
                         iteration=iteration,
-                        batch_size=batch_size,
+                        batch_size=planning_size,
                         default_parent_id=best_candidate_id,
                         valid_parent_ids=campaign_candidate_ids,
                     )
@@ -1913,13 +1922,13 @@ class AlphaResearchOrchestrator:
                         proposal,
                         campaign_report,
                         iteration=iteration,
-                        batch_size=batch_size,
+                        batch_size=planning_size,
                     )
                     proposal = self._inject_turnover_smoothing(
                         proposal,
                         campaign_report,
                         iteration=iteration,
-                        batch_size=batch_size,
+                        batch_size=planning_size,
                     )
 
                 report = self.execute_proposal(
@@ -1929,6 +1938,8 @@ class AlphaResearchOrchestrator:
                     campaign_id=campaign.id,
                     iteration_number=iteration,
                     excluded_expression_hashes=seen_expression_hashes,
+                    spare_candidates=spare,
+                    max_compiled=batch_size,
                 )
                 if planning_diagnostics:
                     report.planning_diagnostics = planning_diagnostics
@@ -2179,6 +2190,7 @@ class AlphaResearchOrchestrator:
         batch_size: int,
         best_candidate_id: str | None,
         seen_expression_hashes: set[str],
+        spare_candidates: int = 0,
     ) -> str:
         rows = result_rows(campaign_report, score=campaign_candidate_score)
         parents = refinement_parents(rows)
@@ -2189,9 +2201,12 @@ class AlphaResearchOrchestrator:
             for report in campaign_report.rounds
             for error in report.compile_errors
         ][-10:]
+        warning = direction_warning(rows)
         parent_lines = "\n".join(
             f"- {row['candidate_id']}: {row['fastexpr']}\n"
-            f"  Sharpe {row['sharpe']}, fitness {row['fitness']}, "
+            f"  Sharpe {row['sharpe']} (risk-neutralized "
+            f"{row['risk_neutralized_sharpe']}), holdings {row['holdings']}, "
+            f"fitness {row['fitness']}, "
             f"turnover {row['turnover']}, failed checks "
             f"{', '.join(row['failed_checks']) or 'none'}\n"
             f"  settings {json.dumps(row['settings'])}\n"
@@ -2201,9 +2216,16 @@ class AlphaResearchOrchestrator:
         return (
             "Continue the existing hypothesis campaign. Do not originate a "
             "different economic hypothesis or relabel it after seeing results. "
-            f"Generate exactly {batch_size} candidates: {refine} REFINE "
-            f"slots and {explore} EXPLORE slots. Never repeat a prior "
-            "expression.\n\n"
+            f"Generate exactly {batch_size + spare_candidates} candidates: "
+            f"{refine} REFINE slots and {explore} EXPLORE slots, "
+            + (
+                f"followed by {spare_candidates} spare EXPLORE candidate(s) "
+                "that are simulated only if an earlier one fails to compile. "
+                if spare_candidates
+                else ""
+            )
+            + "Never repeat a prior expression.\n\n"
+            + (warning + "\n\n" if warning else "")
             + CAMPAIGN_REFINEMENT_INSTRUCTIONS
             + "\n\nRoot hypothesis:\n"
             + json.dumps(
@@ -2507,7 +2529,17 @@ class AlphaResearchOrchestrator:
         campaign_id: str | None = None,
         iteration_number: int = 1,
         excluded_expression_hashes: set[str] | None = None,
+        spare_candidates: int = 0,
+        max_compiled: int | None = None,
     ) -> ResearchReport:
+        """Validate, compile, and optionally simulate one proposal.
+
+        ``max_compiled`` caps how many candidates are compiled for
+        simulation; candidates after the cap are unused spares.
+        ``spare_candidates`` lets a proposal exceed the policy ceiling by
+        that many spares.
+        """
+
         run = ResearchRun(
             idea=idea,
             model=self.model,
@@ -2534,10 +2566,11 @@ class AlphaResearchOrchestrator:
             )
 
         try:
-            if len(proposal.candidates) > self.policy.max_candidates_per_run:
+            allowed = self.policy.max_candidates_per_run + max(0, spare_candidates)
+            if len(proposal.candidates) > allowed:
                 raise ValueError(
                     f"proposal has {len(proposal.candidates)} candidates; policy allows "
-                    f"{self.policy.max_candidates_per_run}"
+                    f"{allowed}"
                 )
             recommendation = proposal.hypothesis.settings_recommendation
             account_options = self.catalog.get_setting_options(self.config)
@@ -2570,6 +2603,21 @@ class AlphaResearchOrchestrator:
             )
             current_run_hashes: dict[str, str] = {}
             for index, candidate in enumerate(proposal.candidates):
+                if (
+                    max_compiled is not None
+                    and len(report.compiled) >= max_compiled
+                ):
+                    self.repository.save_event(
+                        run.id,
+                        "candidate.spare_unused",
+                        {
+                            "candidate_ids": [
+                                item.id
+                                for item in proposal.candidates[index:]
+                            ]
+                        },
+                    )
+                    break
                 self.live_progress.update(
                     phase="compiling",
                     detail=(
