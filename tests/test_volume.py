@@ -174,6 +174,19 @@ class VolumeRunnerTests(unittest.TestCase):
             ]
             self.assertEqual(len(keys), len(set(keys)))
 
+    def test_mostly_empty_wave_stops_without_marking_anything_done(self):
+        fake, calls = _fake_ace(lambda expression: 0.5)
+        fake.simulate_alpha_list_multi = lambda session, payloads, **kwargs: [
+            {"alpha_id": None, "simulate_data": item} for item in payloads
+        ]
+        fake.simulate_alpha_list = fake.simulate_alpha_list_multi
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            summary = self._runner(tmp, 100, ["rank(ts_mean({x}, {d}))"]).run()
+            self.assertIn("stopped", summary["this_run"])
+            self.assertFalse((Path(tmp) / "results.jsonl").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

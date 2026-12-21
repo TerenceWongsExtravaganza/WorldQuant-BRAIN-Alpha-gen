@@ -458,7 +458,7 @@ class VolumeRunner:
         flips = self._pending_flips(done)
         compile_errors = 0
         started = time.monotonic()
-        stats = {"simulated": 0, "passed": 0, "flipped": 0}
+        stats: dict[str, Any] = {"simulated": 0, "passed": 0, "flipped": 0}
         exhausted = False
         while used < limit and not (exhausted and not flips):
             room = min(wave_size, limit - used)
@@ -483,13 +483,25 @@ class VolumeRunner:
                 break
             outcomes, attempts = self._simulate([item[0] for item in wave])
             used += attempts
-            by_id = {item.candidate_id: item for item in outcomes}
+            by_id = {item.candidate_id: item for item in outcomes if item.success}
+            if len(by_id) < len(wave) / 2:
+                # Most of the wave came back empty: usually an expired BRAIN
+                # login or an outage. Record nothing as done, so a rerun
+                # retries these, and stop instead of burning budget.
+                self.log(
+                    f"Stopping: only {len(by_id)} of {len(wave)} alphas returned "
+                    "results (expired login or BRAIN outage?). Rerun to resume."
+                )
+                stats["stopped"] = "most of a wave returned no results"
+                break
             with self.results_path.open("a", encoding="utf-8") as results, \
                     self.passing_path.open("a", encoding="utf-8") as passing:
                 share = attempts / max(len(wave), 1)
                 for candidate, variant, text, parent in wave:
                     outcome = by_id.get(candidate.id)
                     if outcome is None:
+                        # Invalid on BRAIN even when simulated alone; mark it
+                        # done so it is not retried forever.
                         row = {
                             "time": datetime.now(timezone.utc).isoformat(),
                             "fastexpr": text,
