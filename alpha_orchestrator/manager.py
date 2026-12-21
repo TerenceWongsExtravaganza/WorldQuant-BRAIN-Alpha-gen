@@ -17,6 +17,7 @@ from uuid import uuid4
 from .brain import BrainExecutor, DeterministicEvaluator
 from .campaign_feedback import (
     SMOOTHING_WINDOWS,
+    cost_sensitive_region_note,
     direction_warning,
     grounded_catalog,
     refinement_parents,
@@ -2259,7 +2260,14 @@ class AlphaResearchOrchestrator:
         spare_candidates: int = 0,
     ) -> str:
         rows = result_rows(campaign_report, score=campaign_candidate_score)
-        parents = refinement_parents(rows)
+        warning = direction_warning(rows)
+        # Once the inverted sign is the one that works, refine only that
+        # direction; the planner otherwise drifts back to the losing sign.
+        parents = refinement_parents(
+            [row for row in rows if row["in_sign_flip_lineage"]]
+            if warning
+            else rows
+        )
         refine = refinement_slots(batch_size, has_parents=bool(parents))
         explore = batch_size - refine
         compile_errors = []
@@ -2280,7 +2288,7 @@ class AlphaResearchOrchestrator:
                 for item in report.compiled
             }
         )
-        warning = direction_warning(rows)
+        cost_note = cost_sensitive_region_note(rows)
         parent_lines = "\n".join(
             f"- {row['candidate_id']}: {row['fastexpr']}\n"
             f"  Sharpe {row['sharpe']} (risk-neutralized "
@@ -2305,6 +2313,7 @@ class AlphaResearchOrchestrator:
             )
             + "Never repeat a prior expression.\n\n"
             + (warning + "\n\n" if warning else "")
+            + (cost_note + "\n\n" if cost_note else "")
             + CAMPAIGN_REFINEMENT_INSTRUCTIONS
             + "\n\nRoot hypothesis:\n"
             + json.dumps(

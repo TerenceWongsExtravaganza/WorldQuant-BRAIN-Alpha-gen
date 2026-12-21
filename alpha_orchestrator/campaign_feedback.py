@@ -358,6 +358,30 @@ def direction_warning(rows: list[dict[str, Any]]) -> str | None:
     )
 
 
+# Regions where test runs showed trading costs dominate: flipping a losing
+# alpha's sign did not mirror its Sharpe, so both directions lost.
+COST_SENSITIVE_REGIONS = {"CHN"}
+
+
+def cost_sensitive_region_note(rows: list[dict[str, Any]]) -> str | None:
+    """Tell the planner to keep turnover low in cost-heavy regions."""
+
+    regions = {
+        str((row.get("settings") or {}).get("region", "")).upper() for row in rows
+    }
+    hit = sorted(regions & COST_SENSITIVE_REGIONS)
+    if not hit:
+        return None
+    return (
+        f"COST WARNING ({', '.join(hit)}): results here are dominated by "
+        "trading costs. Flipping a losing alpha's sign usually still loses, so "
+        "a negative Sharpe is not evidence for the opposite direction. Keep "
+        "turnover below about 0.15 from the start: use long windows (60+ days), "
+        "ts_decay_linear smoothing, and slow-moving fundamental or estimate "
+        "data rather than daily price or flow signals."
+    )
+
+
 def refinement_parents(
     rows: list[dict[str, Any]],
     *,

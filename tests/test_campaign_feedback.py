@@ -463,6 +463,10 @@ class CompilerSyntaxTests(unittest.TestCase):
         decayed = self.compile(operator("ts_decay_linear", OTHER, literal(5)))
         self.assertTrue(decayed.endswith(", 5)"), decayed)
 
+    def test_max_and_min_accept_two_inputs(self):
+        self.assertTrue(self.compile(operator("max", OTHER, OTHER)).startswith("max("))
+        self.assertTrue(self.compile(operator("min", OTHER, OTHER)).startswith("min("))
+
     def test_swapped_arguments_are_rejected(self):
         from alpha_orchestrator.fastexpr import ExpressionValidationError
 
@@ -713,3 +717,12 @@ class CorrelationGateTests(unittest.TestCase):
         with patch.object(ace_lib.time, "sleep"):
             frame = ace_lib.check_prod_corr_test(Session(), "abc", timeout=0.1)
         self.assertEqual(frame.iloc[0]["result"], "PENDING")
+
+
+class CostAndDirectionTests(unittest.TestCase):
+    def test_cost_note_only_for_cost_sensitive_regions(self):
+        from alpha_orchestrator.campaign_feedback import cost_sensitive_region_note
+
+        self.assertIsNone(cost_sensitive_region_note([{"settings": {"region": "USA"}}]))
+        note = cost_sensitive_region_note([{"settings": {"region": "CHN"}}])
+        self.assertIn("turnover", note)

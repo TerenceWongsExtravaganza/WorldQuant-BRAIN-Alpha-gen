@@ -312,7 +312,7 @@ class FastExprCompiler:
         """
 
         parameters = cls._signature_parameters(operator)
-        if not parameters or any("..." in part for part in parameters):
+        if not parameters or any(".." in part for part in parameters):
             return []
         names: list[str | None] = []
         for part in parameters:
@@ -338,7 +338,7 @@ class FastExprCompiler:
         """
 
         parameters = cls._signature_parameters(operator)
-        if not parameters or any("..." in part for part in parameters):
+        if not parameters or any(".." in part for part in parameters):
             return
         for index, (part, argument) in enumerate(zip(parameters, arguments)):
             name = part.split("=", 1)[0].strip()
@@ -387,11 +387,13 @@ class FastExprCompiler:
             return
         raw_parameters = [part.strip() for part in match.group(1).split(",")]
         raw_parameters = [part for part in raw_parameters if part]
-        variadic = any("..." in part for part in raw_parameters)
+        # Signatures mark repeatable inputs with "..." or "..", sometimes
+        # without a comma ("min(x, y ..)"), so "y .." still counts as an input.
+        variadic = any(".." in part for part in raw_parameters)
         required = sum(
             1
             for part in raw_parameters
-            if "=" not in part and "..." not in part
+            if "=" not in part and part.replace(".", "").strip()
         )
         maximum = None if variadic else len(raw_parameters)
         if actual < required or (maximum is not None and actual > maximum):
