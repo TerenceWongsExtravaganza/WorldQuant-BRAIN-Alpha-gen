@@ -194,6 +194,19 @@ def invert(text: str) -> str:
     return f"reverse({text})"
 
 
+_WINDOW_STEPS = {5: 20, 10: 20, 20: 60, 22: 66, 60: 120, 66: 120, 120: 250}
+
+
+def _lengthen_windows(text: str) -> str:
+    """Move every time-series window one step longer (20 -> 60 -> 120 -> 250)."""
+
+    def step(match: re.Match[str]) -> str:
+        value = int(match.group(2))
+        return f"{match.group(1)}{_WINDOW_STEPS.get(value, value)})"
+
+    return re.sub(r"(\bts_\w+\([^()]*(?:\([^()]*\)[^()]*)*,\s*)(\d+)\)", step, text)
+
+
 def select_fields(
     fields: Iterable[FieldRecord],
     config: BrainConfig,
@@ -292,6 +305,8 @@ class VolumeSettings:
     flip_sharpe: float = -1.0
     # Near miss: Sharpe at least this share of the bar; smoothed variants follow.
     near_miss_share: float = 0.9
+    # Results beyond this |Sharpe| are artifacts (identifier fields etc.).
+    max_plausible_sharpe: float = 5.0
     seed: int = 0
     batches_per_wave: int = 2
 
@@ -426,33 +441,39 @@ class VolumeRunner:
     def _pending_followups(
         self, done: set[str]
     ) -> list[tuple[str, BrainConfig, str, int]]:
-        """Follow-ups (flips, smoothing) owed by an earlier, interrupted run."""
+        """Follow-ups (flips, near-miss variants) owed by an interrupted run."""
 
         pending = []
-        variants = {
-            (variant.neutralization, variant.decay): variant
-            for variant in self.settings_variants()
-        }
         for row in self._rows():
-            saved = row.get("settings") or {}
-            variant = variants.get((saved.get("neutralization"), saved.get("decay")))
             text = (row.get("plan_key") or "").split("|", 1)[0]
-            if variant is None or not text:
+            try:
+                variant = BrainConfig.model_validate(row.get("settings") or {})
+            except ValueError:
+                continue
+            if not text:
                 continue
             generation = int(row.get("generation") or (1 if row.get("flipped_from") else 0))
-            for child in self.followups(text, row, generation):
-                if self.plan_key(child, variant) not in done:
-                    pending.append((child, variant, text, generation + 1))
+            for child, child_variant in self.followups(text, variant, row, generation):
+                if self.plan_key(child, child_variant) not in done:
+                    pending.append((child, child_variant, text, generation + 1))
         return pending
 
-    def followups(self, text: str, row: dict[str, Any], generation: int) -> list[str]:
+    def followups(
+        self,
+        text: str,
+        variant: BrainConfig,
+        row: dict[str, Any],
+        generation: int,
+    ) -> list[tuple[str, BrainConfig]]:
         """Variants worth one more simulation, decided from a result row.
 
         - A strong negative (Sharpe <= flip_sharpe) is retested with its sign
           inverted, except in cost-dominated regions where the flip loses too.
         - A near miss (Sharpe close to the bar but fitness or turnover
-          failing) is retested smoothed with ts_decay_linear, which cuts
-          turnover and usually lifts fitness.
+          failing) is retested under another neutralization, with a longer
+          window, and (when turnover is meaningful) lightly smoothed.
+        - Artifacts are skipped: implausible |Sharpe| or a failed
+          concentrated-weight check.
         """
 
         if row.get("passed_gates"):
@@ -461,25 +482,36 @@ class VolumeRunner:
             sharpe = float(row.get("sharpe"))
         except (TypeError, ValueError):
             return []
+        if abs(sharpe) > self.settings.max_plausible_sharpe:
+            return []
+        if "CONCENTRATED_WEIGHT" in {
+            str(name).upper() for name in row.get("failed_checks") or []
+        }:
+            return []
         fitness = row.get("fitness")
         turnover = row.get("turnover")
         limits = self.thresholds
-        children: list[str] = []
+        children: list[tuple[str, BrainConfig]] = []
         cost_heavy = self.settings.config.region.upper() in COST_SENSITIVE_REGIONS
         if generation == 0 and not cost_heavy and sharpe <= self.settings.flip_sharpe:
-            children.append(invert(text))
+            children.append((invert(text), variant))
         near_miss = sharpe >= self.settings.near_miss_share * limits.min_sharpe and (
             (isinstance(fitness, (int, float)) and fitness < limits.min_fitness)
             or (isinstance(turnover, (int, float)) and turnover > limits.max_turnover)
         )
+        if not near_miss or generation > 1:
+            return children
+        other = "SUBINDUSTRY" if variant.neutralization != "SUBINDUSTRY" else "INDUSTRY"
+        children.append((text, variant.model_copy(update={"neutralization": other})))
+        longer = _lengthen_windows(text)
+        if longer != text:
+            children.append((longer, variant))
         if (
-            near_miss
-            and generation <= 1
-            and isinstance(turnover, (int, float))
+            isinstance(turnover, (int, float))
             and turnover >= 0.1
             and not text.startswith("ts_decay_linear(")
         ):
-            children.extend(f"ts_decay_linear({text}, {d})" for d in (5, 15))
+            children.append((f"ts_decay_linear({text}, 5)", variant))
         return children
 
     @staticmethod
@@ -575,10 +607,13 @@ class VolumeRunner:
                         if passed:
                             stats["passed"] += 1
                             passing.write(json.dumps(row, default=str) + "\n")
-                        for child in self.followups(text, row, generation):
-                            if self.plan_key(child, variant) not in done:
-                                done.add(self.plan_key(child, variant))
-                                flips.append((child, variant, text, generation + 1))
+                        for child, child_variant in self.followups(
+                            text, variant, row, generation
+                        ):
+                            key = self.plan_key(child, child_variant)
+                            if key not in done:
+                                done.add(key)
+                                flips.append((child, child_variant, text, generation + 1))
                                 stats["followups"] += 1
                     row["plan_key"] = self.plan_key(text, variant)
                     row["attempts"] = share
