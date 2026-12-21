@@ -214,9 +214,12 @@ python run_alpha_research.py volume --max-simulations 500 \
   simulated twice, and `--max-simulations` is the total across runs.
 - Correlation is checked only for alphas that pass Sharpe, fitness, turnover
   and every BRAIN check.
-- Outside CHN, an alpha with Sharpe at or below -1.0 is retried with its sign
-  flipped. In CHN (cost-dominated) flips are skipped and only windows of 60+
-  days are used.
+- Follow-ups: outside CHN, an alpha with Sharpe at or below -1.0 is retried
+  with its sign flipped (in CHN, which is cost-dominated, flips are skipped
+  and only windows of 60+ days are used). A near miss, Sharpe within 90% of
+  the bar but failing fitness or turnover, is retried smoothed with
+  `ts_decay_linear(..., 5)` and `(..., 15)`.
+- Identifier-like fields (names, URLs, tickers) are skipped.
 - Nothing is ever submitted.
 
 ## Plan with live catalog expansion

@@ -290,6 +290,8 @@ class VolumeSettings:
     min_coverage: float = 0.6
     # Strong negatives are retested inverted (not in cost-heavy regions).
     flip_sharpe: float = -1.0
+    # Near miss: Sharpe at least this share of the bar; smoothed variants follow.
+    near_miss_share: float = 0.9
     seed: int = 0
     batches_per_wave: int = 2
 
@@ -311,6 +313,7 @@ def _row(
     passed: bool,
     *,
     flipped_from: str | None = None,
+    generation: int = 0,
 ) -> dict[str, Any]:
     metrics = outcome.metrics or {}
     tests = outcome.tests or []
@@ -324,6 +327,7 @@ def _row(
         "success": outcome.success,
         "passed_gates": passed,
         "flipped_from": flipped_from,
+        "generation": generation,
         "settings": settings.model_dump(mode="json"),
         "sharpe": metrics.get("sharpe"),
         "fitness": metrics.get("fitness"),
@@ -419,31 +423,64 @@ class VolumeRunner:
         keys = {row.get("plan_key") or "" for row in rows}
         return keys, sum(float(row.get("attempts", 1)) for row in rows)
 
-    def _pending_flips(self, done: set[str]) -> list[tuple[str, BrainConfig, str]]:
-        """Flips owed by an earlier, interrupted run."""
+    def _pending_followups(
+        self, done: set[str]
+    ) -> list[tuple[str, BrainConfig, str, int]]:
+        """Follow-ups (flips, smoothing) owed by an earlier, interrupted run."""
 
         pending = []
-        if self.settings.config.region.upper() in COST_SENSITIVE_REGIONS:
-            return pending
         variants = {
             (variant.neutralization, variant.decay): variant
             for variant in self.settings_variants()
         }
         for row in self._rows():
-            sharpe = row.get("sharpe")
-            if row.get("flipped_from") or not isinstance(sharpe, (int, float)):
-                continue
-            if sharpe > self.settings.flip_sharpe:
-                continue
             saved = row.get("settings") or {}
             variant = variants.get((saved.get("neutralization"), saved.get("decay")))
-            text = row.get("plan_key", "").split("|", 1)[0]
+            text = (row.get("plan_key") or "").split("|", 1)[0]
             if variant is None or not text:
                 continue
-            flipped = invert(text)
-            if self.plan_key(flipped, variant) not in done:
-                pending.append((flipped, variant, text))
+            generation = int(row.get("generation") or (1 if row.get("flipped_from") else 0))
+            for child in self.followups(text, row, generation):
+                if self.plan_key(child, variant) not in done:
+                    pending.append((child, variant, text, generation + 1))
         return pending
+
+    def followups(self, text: str, row: dict[str, Any], generation: int) -> list[str]:
+        """Variants worth one more simulation, decided from a result row.
+
+        - A strong negative (Sharpe <= flip_sharpe) is retested with its sign
+          inverted, except in cost-dominated regions where the flip loses too.
+        - A near miss (Sharpe close to the bar but fitness or turnover
+          failing) is retested smoothed with ts_decay_linear, which cuts
+          turnover and usually lifts fitness.
+        """
+
+        if row.get("passed_gates"):
+            return []
+        try:
+            sharpe = float(row.get("sharpe"))
+        except (TypeError, ValueError):
+            return []
+        fitness = row.get("fitness")
+        turnover = row.get("turnover")
+        limits = self.thresholds
+        children: list[str] = []
+        cost_heavy = self.settings.config.region.upper() in COST_SENSITIVE_REGIONS
+        if generation == 0 and not cost_heavy and sharpe <= self.settings.flip_sharpe:
+            children.append(invert(text))
+        near_miss = sharpe >= self.settings.near_miss_share * limits.min_sharpe and (
+            (isinstance(fitness, (int, float)) and fitness < limits.min_fitness)
+            or (isinstance(turnover, (int, float)) and turnover > limits.max_turnover)
+        )
+        if (
+            near_miss
+            and generation <= 1
+            and isinstance(turnover, (int, float))
+            and turnover >= 0.1
+            and not text.startswith("ts_decay_linear(")
+        ):
+            children.extend(f"ts_decay_linear({text}, {d})" for d in (5, 15))
+        return children
 
     @staticmethod
     def plan_key(text: str, settings: BrainConfig) -> str:
@@ -469,19 +506,19 @@ class VolumeRunner:
             f"{used} of {limit} simulations already used"
         )
         queue = self.queue(done)
-        flips = self._pending_flips(done)
+        flips = self._pending_followups(done)
         compile_errors = 0
         started = time.monotonic()
-        stats: dict[str, Any] = {"simulated": 0, "passed": 0, "flipped": 0}
+        stats: dict[str, Any] = {"simulated": 0, "passed": 0, "followups": 0}
         exhausted = False
         while used < limit and not (exhausted and not flips):
             room = min(wave_size, limit - used)
-            wave: list[tuple[AlphaCandidate, BrainConfig, str, str | None]] = []
+            wave: list[tuple[AlphaCandidate, BrainConfig, str, str | None, int]] = []
             while flips and len(wave) < room:
-                text, variant, parent = flips.pop(0)
+                text, variant, parent, generation = flips.pop(0)
                 compiled = self._compile(text, variant)
                 if compiled is not None:
-                    wave.append((compiled, variant, text, parent))
+                    wave.append((compiled, variant, text, parent, generation))
             while len(wave) < room and not exhausted:
                 try:
                     text, variant = next(queue)
@@ -492,7 +529,7 @@ class VolumeRunner:
                 if compiled is None:
                     compile_errors += 1
                     continue
-                wave.append((compiled, variant, text, None))
+                wave.append((compiled, variant, text, None, 0))
             if not wave:
                 break
             # Single-alpha retries must fit in what is left of the budget.
@@ -515,7 +552,7 @@ class VolumeRunner:
             with self.results_path.open("a", encoding="utf-8") as results, \
                     self.passing_path.open("a", encoding="utf-8") as passing:
                 share = attempts / max(len(wave), 1)
-                for candidate, variant, text, parent in wave:
+                for candidate, variant, text, parent, generation in wave:
                     outcome = by_id.get(candidate.id)
                     if outcome is None:
                         # Invalid on BRAIN even when simulated alone; mark it
@@ -530,14 +567,19 @@ class VolumeRunner:
                         }
                     else:
                         passed = self._passes(outcome)
-                        row = _row(outcome, variant, passed, flipped_from=parent)
+                        row = _row(
+                            outcome, variant, passed,
+                            flipped_from=parent, generation=generation,
+                        )
                         stats["simulated"] += 1
                         if passed:
                             stats["passed"] += 1
                             passing.write(json.dumps(row, default=str) + "\n")
-                        if self._should_flip(outcome, parent):
-                            flips.append((invert(text), variant, text))
-                            stats["flipped"] += 1
+                        for child in self.followups(text, row, generation):
+                            if self.plan_key(child, variant) not in done:
+                                done.add(self.plan_key(child, variant))
+                                flips.append((child, variant, text, generation + 1))
+                                stats["followups"] += 1
                     row["plan_key"] = self.plan_key(text, variant)
                     row["attempts"] = share
                     results.write(json.dumps(row, default=str) + "\n")
@@ -593,17 +635,6 @@ class VolumeRunner:
         from .brain import DeterministicEvaluator
 
         return DeterministicEvaluator(self.thresholds).evaluate(outcome).accepted
-
-    def _should_flip(self, outcome: SimulationOutcome, parent: str | None) -> bool:
-        if parent is not None:
-            return False
-        if self.settings.config.region.upper() in COST_SENSITIVE_REGIONS:
-            return False
-        try:
-            sharpe = float((outcome.metrics or {}).get("sharpe"))
-        except (TypeError, ValueError):
-            return False
-        return sharpe <= self.settings.flip_sharpe
 
     def summary(
         self, *, used: float, compile_errors: int, stats: dict[str, int]

@@ -190,6 +190,28 @@ class VolumeRunnerTests(unittest.TestCase):
             ]
             self.assertEqual(len(keys), len(set(keys)))
 
+    def test_followups_flip_strong_negatives_and_smooth_near_misses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            self.assertEqual(
+                runner.followups("rank(x)", {"sharpe": -1.5, "fitness": 0.1, "turnover": 0.05}, 0),
+                ["reverse(rank(x))"],
+            )
+            smoothed = runner.followups(
+                "rank(x)", {"sharpe": 1.4, "fitness": 0.7, "turnover": 0.5}, 0
+            )
+            self.assertEqual(
+                smoothed,
+                ["ts_decay_linear(rank(x), 5)", "ts_decay_linear(rank(x), 15)"],
+            )
+            self.assertEqual(
+                runner.followups("rank(x)", {"sharpe": 1.4, "fitness": 0.7, "turnover": 0.5}, 2),
+                [],
+            )
+            self.assertEqual(
+                runner.followups("rank(x)", {"sharpe": 1.4, "passed_gates": True}, 0), []
+            )
+
     def test_mostly_empty_wave_stops_without_marking_anything_done(self):
         fake, calls = _fake_ace(lambda expression: 0.5)
         fake.simulate_alpha_list_multi = lambda session, payloads, **kwargs: [
