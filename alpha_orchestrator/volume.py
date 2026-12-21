@@ -168,6 +168,15 @@ def parse_expression(text: str, compiler: FastExprCompiler) -> ExpressionNode:
     return result
 
 
+# Identifier-like fields (names, links, codes) give meaningless "signals":
+# a company-name field once scored Sharpe 11 by encoding row order.
+NON_SIGNAL_FIELD = re.compile(
+    r"(?:^|_)(?:name|names|url|urls|link|links|website|ticker|cusip|isin|sedol)(?:_|\s|$)"
+    r"|company name|web ?link|url of",
+    re.IGNORECASE,
+)
+
+
 def invert(text: str) -> str:
     """The expression with its sign flipped, unwrapping a leading reverse()."""
 
@@ -200,6 +209,11 @@ def select_fields(
     eligible = [
         item
         for item in fields
+        if not NON_SIGNAL_FIELD.search(f"{item.id} {item.description}")
+    ]
+    eligible = [
+        item
+        for item in eligible
         if item.type.upper() in {"MATRIX", "VECTOR"}
         and item.instrument_type == config.instrument_type
         and item.region == config.region
@@ -481,7 +495,11 @@ class VolumeRunner:
                 wave.append((compiled, variant, text, None))
             if not wave:
                 break
-            outcomes, attempts = self._simulate([item[0] for item in wave])
+            # Single-alpha retries must fit in what is left of the budget.
+            outcomes, attempts = self._simulate(
+                [item[0] for item in wave],
+                max_retries=int(limit - used - len(wave)),
+            )
             used += attempts
             by_id = {item.candidate_id: item for item in outcomes if item.success}
             if len(by_id) < len(wave) / 2:
@@ -544,7 +562,7 @@ class VolumeRunner:
             return None
 
     def _simulate(
-        self, candidates: list[AlphaCandidate]
+        self, candidates: list[AlphaCandidate], *, max_retries: int | None = None
     ) -> tuple[list[SimulationOutcome], float]:
         count = len(candidates)
         policy = SimulationPolicy.model_construct(
@@ -563,7 +581,9 @@ class VolumeRunner:
             thresholds=self.thresholds,
         )
         try:
-            outcomes = executor.simulate(candidates, include_yearly_stats=False)
+            outcomes = executor.simulate(
+                candidates, include_yearly_stats=False, max_retries=max_retries
+            )
         except Exception as exc:  # keep going; the wave is counted as spent
             logger.warning("wave failed: %s", exc)
             return [], float(executor.attempts or count)

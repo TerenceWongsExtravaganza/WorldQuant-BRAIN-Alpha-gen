@@ -54,6 +54,22 @@ class ParseTests(unittest.TestCase):
         with self.assertRaises(ExpressionValidationError):
             parse_expression("rank(close))", compiler)
 
+    def test_identifier_fields_are_skipped(self):
+        from alpha_orchestrator.models import FieldRecord
+
+        def make(field_id, description=""):
+            return FieldRecord(
+                id=field_id, description=description, type="MATRIX",
+                dataset_id="d", dataset_name="d", category="c",
+                instrument_type="EQUITY", region="USA", universe="TOP3000", delay=1,
+            )
+
+        chosen = select_fields(
+            [make("ern6_company_name"), make("ern6_actual_url"), make("forward_pe")],
+            BrainConfig(),
+        )
+        self.assertEqual([item.id for item in chosen], ["forward_pe"])
+
     def test_invert_unwraps_a_leading_reverse(self):
         self.assertEqual(invert("reverse(rank(x))"), "rank(x)")
         self.assertEqual(invert("rank(x)"), "reverse(rank(x))")

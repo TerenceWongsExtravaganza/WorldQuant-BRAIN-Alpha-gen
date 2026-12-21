@@ -162,6 +162,7 @@ class BrainExecutor:
         include_correlations: bool = True,
         include_yearly_stats: bool = True,
         progress_callback: Callable[[str, int, int], None] | None = None,
+        max_retries: int | None = None,
     ) -> list[SimulationOutcome]:
         import ace_lib as ace
 
@@ -220,6 +221,8 @@ class BrainExecutor:
             if item.candidate.id not in succeeded
         ]
         self.attempts += len(alpha_payloads)
+        if max_retries is not None:
+            retry = retry[: max(0, max_retries)]
         if retry and len(compiled) > 1:
             self.attempts += len(retry)
             retried = self._outcomes(

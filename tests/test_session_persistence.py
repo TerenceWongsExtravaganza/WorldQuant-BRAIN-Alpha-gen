@@ -193,3 +193,33 @@ class SessionTimeoutCheckTests(unittest.TestCase):
                 return type("R", (), {"status_code": 401, "headers": {}})()
 
         self.assertEqual(ace.check_session_timeout(Session()), 0)
+
+
+class SessionExpiryCacheTests(unittest.TestCase):
+    def test_known_expiry_is_reused_instead_of_asking_each_time(self):
+        import threading
+
+        import ace_lib as ace
+
+        class Session:
+            calls = 0
+            _lock = threading.Lock()
+
+            def get_relogin_lock(self):
+                return self._lock
+
+        session = Session()
+        with patch.object(ace, "check_session_timeout", return_value=3600) as check:
+            for _ in range(50):
+                ace.check_session_and_relogin(session)
+        self.assertEqual(check.call_count, 1)
+
+    def test_repeated_204_means_logged_out(self):
+        import ace_lib as ace
+
+        class Session:
+            def get(self, url):
+                return type("R", (), {"status_code": 204, "headers": {}})()
+
+        with patch.object(ace.time, "sleep"):
+            self.assertEqual(ace.check_session_timeout(Session()), 0)

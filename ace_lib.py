@@ -116,6 +116,8 @@ DEFAULT_SESSION_FILE = os.path.join(
     "platform-brain-session.json",
 )
 MIN_REUSABLE_SESSION_SECONDS = 60
+# Re-ask BRAIN for the session expiry only within this many seconds of it.
+SESSION_RECHECK_MARGIN_SECONDS = 300
 DEFAULT_PERSONA_AUTH_TIMEOUT_SECONDS = 600
 DEFAULT_PERSONA_POLL_SECONDS = 5
 DOCUMENTATION_SESSION_PATH = Path("/absolute/private/path")
@@ -476,6 +478,7 @@ def check_session_timeout(s: SingleSession) -> int:
     # as one forced a needless re-login (and a biometric prompt) while many
     # simulation threads were polling. Retry those; only a 401/403 or a
     # readable expiry decides.
+    empty_answers = 0
     for attempt in range(5):
         try:
             response = s.get(authentication_url)
@@ -485,6 +488,14 @@ def check_session_timeout(s: SingleSession) -> int:
             continue
         if response.status_code in (401, 403):
             return 0
+        # A logged-out session gets 204 with an empty body; twice in a row
+        # is taken as logged out rather than a glitch.
+        if response.status_code == 204:
+            empty_answers += 1
+            if empty_answers >= 2:
+                return 0
+            time.sleep(1)
+            continue
         try:
             result = response.json()["token"]["expiry"]
             logger.debug(f"Session (ID: {id(s)}) timeout check result: {result}")
@@ -613,7 +624,19 @@ def check_session_and_relogin(s: SingleSession) -> SingleSession:
     and then tries again. The function then returns the new session object.
     """
     with s.get_relogin_lock():
-        if check_session_timeout(s) < MIN_REUSABLE_SESSION_SECONDS:
+        # Every alpha's stats call comes through here; asking BRAIN each time
+        # (dozens of calls a second at full concurrency) gets rate-limited.
+        # Reuse the expiry BRAIN last reported until it is near.
+        known_until = getattr(s, "_known_valid_until", 0.0)
+        if known_until - time.monotonic() > SESSION_RECHECK_MARGIN_SECONDS:
+            return s
+        remaining = check_session_timeout(s)
+        if remaining >= MIN_REUSABLE_SESSION_SECONDS:
+            try:
+                s._known_valid_until = time.monotonic() + float(remaining)
+            except (TypeError, ValueError, AttributeError):
+                pass
+        if remaining < MIN_REUSABLE_SESSION_SECONDS:
             logger.debug("Session has less than %s seconds remaining", MIN_REUSABLE_SESSION_SECONDS)
             try:
                 s = start_session(force_relogin=True)
