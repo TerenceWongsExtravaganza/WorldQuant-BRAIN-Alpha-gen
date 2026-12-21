@@ -940,10 +940,12 @@ class AlphaResearchPlanner:
         config: BrainConfig,
         model: str | None = None,
         candidate_budget: int = 8,
+        locked_context_fields: tuple[str, ...] = (),
     ) -> None:
         self.catalog = catalog
         self.repository = repository
         self.config = config
+        self.locked_context_fields = tuple(locked_context_fields)
         self.model = (
             model
             or os.environ.get("ALPHA_AGENT_MODEL")
@@ -1325,6 +1327,20 @@ listed as grounded. Never invent a field, operator, or account setting.
             discovery_instructions = DISCOVERY_INSTRUCTIONS
             diversity_instructions = CANDIDATE_DIVERSITY_INSTRUCTIONS
 
+        if self.locked_context_fields:
+            locked = ", ".join(
+                f"{name}={getattr(config, name)}"
+                for name in self.locked_context_fields
+            )
+            discovery_instructions = (
+                "The user fixed these simulation settings: "
+                f"{locked}. Do not change them in any candidate, baseline, "
+                "or alternative, and pass them to every catalog tool call. "
+                "Choose the remaining structural settings (such as the "
+                "universe) only from contexts the account lists for them.\n\n"
+                + discovery_instructions
+            )
+
         instructions = f"""
 You are the manager for a hypothesis-first WorldQuant BRAIN alpha research run.
 Configuration: {config.model_dump_json()}.
@@ -1571,12 +1587,19 @@ class AlphaResearchOrchestrator:
         model: str | None = None,
         progress_notifier: ResearchProgressNotifier | None = None,
         live_progress: LiveResearchProgressReporter | None = None,
+        locked_context_fields: tuple[str, ...] = (),
     ) -> None:
         self.catalog = catalog
         self.repository = repository
         self.config = config or BrainConfig()
         self.policy = policy or SimulationPolicy.from_env()
         self.model = model
+        # Structural settings the user chose explicitly (for example
+        # --region CHN). The planner may not change them.
+        self.locked_context_fields = tuple(
+            name for name in locked_context_fields
+            if name in STRUCTURAL_SETTING_FIELDS
+        )
         self.progress_notifier = (
             progress_notifier
             if progress_notifier is not None
@@ -1609,6 +1632,7 @@ class AlphaResearchOrchestrator:
                 self.catalog,
                 self.repository,
                 config=self.config,
+                locked_context_fields=self.locked_context_fields,
                 model=self.model,
                 candidate_budget=self.policy.max_candidates_per_run,
             )
@@ -1668,6 +1692,7 @@ class AlphaResearchOrchestrator:
                 self.catalog,
                 self.repository,
                 config=self.config,
+                locked_context_fields=self.locked_context_fields,
                 model=self.model,
                 candidate_budget=self.policy.max_candidates_per_run,
             )
@@ -1802,6 +1827,7 @@ class AlphaResearchOrchestrator:
                     self.catalog,
                     self.repository,
                     config=self.config,
+                    locked_context_fields=self.locked_context_fields,
                     model=self.model,
                     candidate_budget=batch_size + spare,
                 )
@@ -1847,6 +1873,7 @@ class AlphaResearchOrchestrator:
                         self.catalog,
                         self.repository,
                         config=self.config,
+                        locked_context_fields=self.locked_context_fields,
                         model=self.model,
                         candidate_budget=retry_batch_size + spare,
                     )
@@ -2477,6 +2504,51 @@ class AlphaResearchOrchestrator:
         )
         return _fit_injected_candidates(proposal, [candidate], batch_size)
 
+    def _apply_locked_context(
+        self,
+        proposal: ResearchProposal,
+    ) -> ResearchProposal:
+        """Force user-chosen structural settings onto every candidate."""
+
+        if not self.locked_context_fields:
+            return proposal
+        locked = {
+            name: getattr(self.config, name)
+            for name in self.locked_context_fields
+        }
+
+        def pin(settings: BrainConfig) -> BrainConfig:
+            return settings.model_copy(update=locked)
+
+        recommendation = proposal.hypothesis.settings_recommendation
+        hypothesis = proposal.hypothesis.model_copy(
+            deep=True,
+            update={
+                "settings_recommendation": recommendation.model_copy(
+                    deep=True,
+                    update={
+                        "baseline": pin(recommendation.baseline),
+                        "alternatives": [
+                            pin(item) for item in recommendation.alternatives
+                        ],
+                    },
+                )
+            },
+        )
+        return ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[
+                candidate.model_copy(
+                    deep=True,
+                    update={
+                        "hypothesis_id": hypothesis.id,
+                        "settings": pin(candidate.settings),
+                    },
+                )
+                for candidate in proposal.candidates
+            ],
+        )
+
     def _touch_campaign(self, campaign: ResearchCampaign) -> None:
         campaign.updated_at = datetime.now(timezone.utc)
         self.repository.update_campaign(campaign)
@@ -2547,6 +2619,7 @@ class AlphaResearchOrchestrator:
             campaign_id=campaign_id,
             iteration_number=iteration_number,
         )
+        proposal = self._apply_locked_context(proposal)
         report = ResearchReport(run=run, proposal=proposal)
         self.last_report = report
         self.repository.create_run(run)

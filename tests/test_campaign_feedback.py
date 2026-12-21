@@ -410,3 +410,34 @@ class CampaignRoundTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LockedContextTests(unittest.TestCase):
+    def test_cli_locks_only_explicit_structural_settings(self):
+        from alpha_orchestrator.cli import _build_parser, _config, _locked_context_fields
+
+        args = _build_parser().parse_args(["research", "idea", "--region", "chn"])
+        self.assertEqual(_locked_context_fields(args), ("region",))
+        config = _config(args)
+        self.assertEqual((config.region, config.universe), ("CHN", "TOP3000"))
+
+        default = _build_parser().parse_args(["research", "idea"])
+        self.assertEqual(_locked_context_fields(default), ())
+
+    def test_locked_region_overrides_planner_settings(self):
+        orchestrator = AlphaResearchOrchestrator(
+            catalog=CatalogService(),
+            repository=Mock(),
+            config=BrainConfig(region="CHN", universe="TOP2000A"),
+            locked_context_fields=("region", "universe"),
+        )
+        proposal = ResearchProposal(
+            hypothesis=hypothesis(budget=1),
+            candidates=[candidate(OTHER)],
+        )
+        pinned = orchestrator._apply_locked_context(proposal)
+        self.assertEqual(pinned.candidates[0].settings.region, "CHN")
+        self.assertEqual(pinned.candidates[0].settings.universe, "TOP2000A")
+        self.assertEqual(
+            pinned.hypothesis.settings_recommendation.baseline.region, "CHN"
+        )

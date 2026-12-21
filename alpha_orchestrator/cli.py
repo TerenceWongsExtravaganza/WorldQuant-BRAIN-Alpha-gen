@@ -30,12 +30,35 @@ from .progress import ResearchProgressNotifier
 from .repository import repository_from_env
 
 
+STRUCTURAL_DEFAULTS = {
+    "instrument_type": "EQUITY",
+    "region": "USA",
+    "universe": "TOP3000",
+    "delay": 1,
+}
+
+
+def _locked_context_fields(args: argparse.Namespace) -> tuple[str, ...]:
+    """Structural settings the user passed explicitly on the command line."""
+
+    return tuple(
+        name
+        for name in STRUCTURAL_DEFAULTS
+        if getattr(args, name, None) is not None
+    )
+
+
+def _structural(args: argparse.Namespace, name: str):
+    value = getattr(args, name, None)
+    return STRUCTURAL_DEFAULTS[name] if value is None else value
+
+
 def _config(args: argparse.Namespace) -> BrainConfig:
     return BrainConfig(
-        instrument_type=args.instrument_type,
-        region=args.region,
-        universe=args.universe,
-        delay=args.delay,
+        instrument_type=_structural(args, "instrument_type"),
+        region=_structural(args, "region"),
+        universe=_structural(args, "universe"),
+        delay=_structural(args, "delay"),
         decay=args.decay,
         neutralization=args.neutralization,
         truncation=args.truncation,
@@ -48,10 +71,29 @@ def _config(args: argparse.Namespace) -> BrainConfig:
 
 
 def _add_config_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--instrument-type", default="EQUITY")
-    parser.add_argument("--region", default="USA")
-    parser.add_argument("--universe", default="TOP3000")
-    parser.add_argument("--delay", type=int, choices=(0, 1), default=1)
+    # Structural settings default to EQUITY/USA/TOP3000/delay 1. Passing any
+    # of them explicitly locks it: the planner may not change it.
+    parser.add_argument(
+        "--instrument-type",
+        type=str.upper,
+        help="lock the instrument type (default EQUITY); see `regions`",
+    )
+    parser.add_argument(
+        "--region",
+        type=str.upper,
+        help="lock the region, e.g. USA, CHN, EUR, ASI, GLB; see `regions`",
+    )
+    parser.add_argument(
+        "--universe",
+        type=str.upper,
+        help="lock the universe (default TOP3000); see `regions`",
+    )
+    parser.add_argument(
+        "--delay",
+        type=int,
+        choices=(0, 1),
+        help="lock the delay (default 1)",
+    )
     parser.add_argument("--decay", type=int, default=0)
     parser.add_argument("--neutralization", default="INDUSTRY")
     parser.add_argument("--truncation", type=float, default=0.08)
@@ -107,6 +149,13 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "doctor",
         help="show which workflow stages this machine can run (no network)",
+    )
+    subparsers.add_parser(
+        "regions",
+        help=(
+            "list the instrument types, regions, delays and universes your "
+            "BRAIN account can simulate (signs in to BRAIN)"
+        ),
     )
     for name, (_, help_text) in DELEGATED_COMMANDS.items():
         subparsers.add_parser(name, help=help_text, add_help=False)
@@ -403,6 +452,29 @@ def main(argv: list[str] | None = None) -> int:
         return _run_delegated(argv[0], argv[1:])
     args = _build_parser().parse_args(argv)
 
+    if args.command == "regions":
+        import ace_lib as ace
+
+        session = ace.start_session()
+        frame = ace.get_instrument_type_region_delay(
+            session,
+            settings_options=ace.get_simulation_setting_schema(session),
+        )
+        if frame.empty:
+            print("BRAIN returned no simulation contexts for this account.")
+            return 1
+        print("Pass these to research, discover, campaign or campaign-discover,")
+        print("for example: --region CHN --universe TOP2000A --delay 1\n")
+        for _, row in frame.sort_values(
+            ["InstrumentType", "Region", "Delay"]
+        ).iterrows():
+            universes = ", ".join(str(value) for value in row["Universe"])
+            print(
+                f"{row['InstrumentType']:<8} {row['Region']:<5} "
+                f"delay {row['Delay']}  universes: {universes}"
+            )
+        return 0
+
     if args.command == "doctor":
         from .doctor import render, run_checks
 
@@ -562,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             ),
             model=getattr(args, "model", None),
+            locked_context_fields=_locked_context_fields(args),
         )
         if args.command == "research":
             report = orchestrator.plan_and_run(args.idea, simulate=args.simulate)

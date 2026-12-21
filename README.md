@@ -58,6 +58,13 @@ Everything runs through one command:
 | 4. Re-run an edited proposal with no LLM call | `execute proposal.json [--simulate]` | Optional |
 | 5. Learn from history | `memory-search`, `area-scorecards`, `settings-scorecards`, `progress` | No (Supabase) |
 
+To research another market, pass it explicitly, for example
+`campaign-discover --simulate --region CHN --universe TOP2000A`. Anything you
+pass (`--instrument-type`, `--region`, `--universe`, `--delay`) is locked and
+the planner cannot change it; anything you leave out it may choose. Run
+`regions` to see the valid combinations. The field cache ships with USA only,
+so for other regions plan without `--offline` so fields can be fetched.
+
 Simulation is always opt-in with `--simulate`. Every run writes a JSON report
 to `research_runs/<run-id>/report.json` (campaigns go to
 `research_runs/campaigns/<id>/campaign.json`), including failed runs, so a
@@ -89,6 +96,7 @@ stalled rounds, or the round or simulation budget.
 | Command | Does |
 |---|---|
 | `doctor` | Offline readiness check |
+| `regions` | Lists the instrument types, regions, delays and universes your account can simulate |
 | `refresh-operators` | Writes your account's operators to `brain_operators_reference.md` |
 | `fetch-fields <dataset>` | Caches a dataset's fields under `Fields/` |
 | `inspect-catalog`, `search {datasets,fields,operators} "<text>"` | Browse the local catalog |
