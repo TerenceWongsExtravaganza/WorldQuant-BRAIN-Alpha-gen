@@ -463,6 +463,17 @@ class CompilerSyntaxTests(unittest.TestCase):
         decayed = self.compile(operator("ts_decay_linear", OTHER, literal(5)))
         self.assertTrue(decayed.endswith(", 5)"), decayed)
 
+    def test_swapped_arguments_are_rejected(self):
+        from alpha_orchestrator.fastexpr import ExpressionValidationError
+
+        with self.assertRaises(ExpressionValidationError) as caught:
+            self.compile(operator("winsorize", literal(4), OTHER))
+        self.assertIn("argument order", str(caught.exception))
+        with self.assertRaises(ExpressionValidationError):
+            self.compile(operator("ts_mean", field("close"), OTHER))
+        with self.assertRaises(ExpressionValidationError):
+            self.compile(operator("group_neutralize", OTHER, literal(3)))
+
     def test_group_names_are_bare_identifiers(self):
         text = self.compile(
             operator("group_neutralize", OTHER, literal("subindustry"))
@@ -540,6 +551,17 @@ class CancelledBatchRetryTests(unittest.TestCase):
         self.assertTrue(by_id[good.id].success)
         self.assertFalse(by_id[bad.id].success)
         self.assertEqual(len(outcomes), 2)
+        # Two in the batch plus two single retries were sent to BRAIN.
+        self.assertEqual(executor.attempts, 4)
+
+    def test_results_are_matched_on_expression_and_settings(self):
+        from alpha_orchestrator.brain import _simulation_key
+
+        base = {"regular": "rank(close)", "settings": {"region": "USA", "decay": 0}}
+        same = {"regular": "rank(close)", "settings": {"region": "usa", "decay": 0.0}}
+        other = {"regular": "rank(close)", "settings": {"region": "USA", "decay": 4}}
+        self.assertEqual(_simulation_key(base), _simulation_key(same))
+        self.assertNotEqual(_simulation_key(base), _simulation_key(other))
 
 
 class CompileFailedRoundTests(unittest.TestCase):

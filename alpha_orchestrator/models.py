@@ -588,6 +588,7 @@ class ResearchReport(BaseModel):
     compiled: list[CompiledCandidate] = Field(default_factory=list)
     compile_errors: dict[str, str] = Field(default_factory=dict)
     simulations: list[SimulationOutcome] = Field(default_factory=list)
+    simulation_attempts: int = 0
     evaluations: list[EvaluationDecision] = Field(default_factory=list)
 
 

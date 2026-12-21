@@ -252,6 +252,7 @@ class FastExprCompiler:
 
         children = [self._compile_node(child, candidate) for child in node.arguments]
         self._validate_argument_count(operator, len(children))
+        self._validate_argument_kinds(operator, node.arguments)
         if operator_name.startswith("vec_"):
             if not children or children[0].value_type != "VECTOR":
                 raise ExpressionValidationError(
@@ -321,6 +322,56 @@ class FastExprCompiler:
             else:
                 names.append(None)
         return names
+
+    @classmethod
+    def _validate_argument_kinds(
+        cls,
+        operator: OperatorRecord,
+        arguments: list[ExpressionNode],
+    ) -> None:
+        """Reject arguments of the wrong kind before BRAIN sees them.
+
+        Window lengths such as ``d`` and every named option must be plain
+        numbers or constants, a data input ``x`` must not be a number (which
+        catches swapped arguments like ``winsorize(4, std=rank(...))``), and
+        a group must not be a number.
+        """
+
+        parameters = cls._signature_parameters(operator)
+        if not parameters or any("..." in part for part in parameters):
+            return
+        for index, (part, argument) in enumerate(zip(parameters, arguments)):
+            name = part.split("=", 1)[0].strip()
+            is_literal = argument.kind == "literal"
+            is_number = is_literal and isinstance(
+                argument.literal, (int, float)
+            ) and not isinstance(argument.literal, bool)
+            if "=" in part and not is_literal:
+                raise ExpressionValidationError(
+                    f"{operator.name}: option {name!r} must be a constant, "
+                    "not an expression"
+                )
+            if name in {"d", "k"} and not is_number:
+                raise ExpressionValidationError(
+                    f"{operator.name}: {name!r} (argument {index + 1}) must "
+                    "be a number such as a window length"
+                )
+            if (
+                index == 0
+                and name == "x"
+                and is_number
+                and (operator.category or "").lower() != "arithmetic"
+            ):
+                raise ExpressionValidationError(
+                    f"{operator.name}: the first argument must be data or an "
+                    f"expression, not the number {argument.literal!r}; check "
+                    "the argument order"
+                )
+            if name == "group" and is_number:
+                raise ExpressionValidationError(
+                    f"{operator.name}: 'group' must be a group such as "
+                    "subindustry, not a number"
+                )
 
     @staticmethod
     def _validate_argument_count(operator: OperatorRecord, actual: int) -> None:

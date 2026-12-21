@@ -2022,7 +2022,9 @@ class AlphaResearchOrchestrator:
                     item.expression_hash for item in report.compiled
                 )
                 campaign.rounds_completed = iteration
-                campaign.simulations_used += len(report.compiled)
+                campaign.simulations_used += (
+                    report.simulation_attempts or len(report.compiled)
+                )
 
                 ranked = sorted(
                     (
@@ -2902,6 +2904,7 @@ class AlphaResearchOrchestrator:
                 [item.candidate for item in report.compiled],
                 progress_callback=simulation_progress,
             )
+            report.simulation_attempts = int(getattr(executor, "attempts", 0) or 0)
             self.live_progress.update(
                 phase="evaluating",
                 detail="Evaluating simulation 1",

@@ -73,6 +73,40 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+_KEY_SETTINGS = (
+    "region",
+    "universe",
+    "delay",
+    "decay",
+    "neutralization",
+    "truncation",
+    "pasteurization",
+    "nanHandling",
+    "maxTrade",
+    "testPeriod",
+)
+
+
+def _simulation_key(simulate_data: dict[str, Any]) -> str:
+    """Identify a simulation by its expression and settings.
+
+    The same expression can run under several settings in one batch, so
+    matching results by expression alone mixes those results up.
+    """
+
+    settings = simulate_data.get("settings") or {}
+    normalized = []
+    for name in _KEY_SETTINGS:
+        value = settings.get(name)
+        if isinstance(value, bool) or value is None:
+            normalized.append(str(value))
+        elif isinstance(value, (int, float)):
+            normalized.append(repr(float(value)))
+        else:
+            normalized.append(str(value).strip().upper())
+    return str(simulate_data.get("regular", "")) + "|" + "|".join(normalized)
+
+
 class BrainExecutor:
     def __init__(
         self,
@@ -86,6 +120,8 @@ class BrainExecutor:
         self.compiler = compiler
         self.budget = SimulationBudget(self.policy)
         self._seen_hashes: set[str] = set()
+        # Simulations actually sent to BRAIN, including single-alpha retries.
+        self.attempts = 0
 
     def compile_candidates(
         self,
@@ -134,7 +170,7 @@ class BrainExecutor:
                 max_trade=settings.max_trade,
             )
             alpha_payloads.append(payload)
-            by_expression[item.fastexpr] = item
+            by_expression[_simulation_key(payload)] = item
 
         simulation_config = {
             **ace.DEFAULT_CONFIG,
@@ -164,7 +200,9 @@ class BrainExecutor:
             for payload, item in zip(alpha_payloads, compiled)
             if item.candidate.id not in succeeded
         ]
+        self.attempts += len(alpha_payloads)
         if retry and len(compiled) > 1:
+            self.attempts += len(retry)
             retried = self._outcomes(
                 ace.simulate_alpha_list(
                     self.session,
@@ -191,8 +229,7 @@ class BrainExecutor:
         outcomes: list[SimulationOutcome] = []
         for result in results:
             simulate_data = result.get("simulate_data") or {}
-            expression = simulate_data.get("regular", "")
-            compiled_item = by_expression.get(expression)
+            compiled_item = by_expression.get(_simulation_key(simulate_data))
             if compiled_item is None:
                 continue
             stats_records = _json_safe(result.get("is_stats"))
