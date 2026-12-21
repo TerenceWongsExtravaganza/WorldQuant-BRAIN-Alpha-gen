@@ -157,6 +157,44 @@ def _build_parser() -> argparse.ArgumentParser:
             "BRAIN account can simulate (signs in to BRAIN)"
         ),
     )
+    volume_parser = subparsers.add_parser(
+        "volume",
+        help=(
+            "high-volume mode: expand templates across fields and keep every "
+            "BRAIN slot busy (no LLM; resumable)"
+        ),
+    )
+    _add_config_arguments(volume_parser)
+    volume_parser.add_argument(
+        "--max-simulations", type=int, required=True,
+        help="hard cap on BRAIN simulations, retries included",
+    )
+    volume_parser.add_argument(
+        "--output-dir", type=Path, default=None,
+        help="results folder; reuse it to resume (default research_runs/volume/<region>)",
+    )
+    volume_parser.add_argument(
+        "--datasets", nargs="*", default=[],
+        help="only use fields from these dataset IDs (fetched if not cached)",
+    )
+    volume_parser.add_argument(
+        "--templates", type=Path, default=None,
+        help="JSON list of templates with {x} field, {d} window, {g} group slots",
+    )
+    volume_parser.add_argument("--windows", nargs="*", type=int, default=None)
+    volume_parser.add_argument("--groups", nargs="*", default=None)
+    volume_parser.add_argument(
+        "--neutralizations", nargs="*", type=str.upper, default=None,
+        help="simulate each expression under each of these",
+    )
+    volume_parser.add_argument("--decays", nargs="*", type=int, default=None)
+    volume_parser.add_argument("--max-fields", type=int, default=200)
+    volume_parser.add_argument("--min-coverage", type=float, default=0.6)
+    volume_parser.add_argument("--seed", type=int, default=0)
+    volume_parser.add_argument(
+        "--dry-run", action="store_true",
+        help="compile and count the queue without signing in to BRAIN",
+    )
     for name, (_, help_text) in DELEGATED_COMMANDS.items():
         subparsers.add_parser(name, help=help_text, add_help=False)
 
@@ -445,6 +483,64 @@ def _ensure_failed_research_report(
     return report
 
 
+def _run_volume(args: argparse.Namespace) -> int:
+    from .catalog import CatalogService
+    from .fastexpr import FastExprCompiler
+    from .volume import DEFAULT_GROUPS, DEFAULT_TEMPLATES, DEFAULT_WINDOWS, VolumeRunner, VolumeSettings
+
+    config = _config(args)
+    templates = list(DEFAULT_TEMPLATES)
+    if args.templates:
+        templates = json.loads(args.templates.read_text(encoding="utf-8"))
+    settings = VolumeSettings(
+        config=config,
+        templates=templates,
+        windows=args.windows or list(DEFAULT_WINDOWS),
+        groups=args.groups or list(DEFAULT_GROUPS),
+        neutralizations=args.neutralizations or [],
+        decays=args.decays or [],
+        dataset_ids=args.datasets,
+        max_simulations=args.max_simulations,
+        max_fields=args.max_fields,
+        min_coverage=args.min_coverage,
+        seed=args.seed,
+    )
+    output_dir = args.output_dir or Path("research_runs") / "volume" / (
+        f"{config.region.lower()}_{config.universe.lower()}_d{config.delay}"
+    )
+    catalog = CatalogService()
+    if not args.dry_run:
+        catalog.session = _session(False)
+        for dataset_id in args.datasets:
+            catalog.ensure_dataset_fields(dataset_id, config)
+    policy = SimulationPolicy.from_env()
+    compiler = FastExprCompiler(
+        operators=catalog.operators, fields=catalog.fields, policy=policy
+    )
+    runner = VolumeRunner(
+        session=catalog.session,
+        compiler=compiler,
+        fields=catalog.fields,
+        settings=settings,
+        output_dir=output_dir,
+        policy=policy,
+    )
+    if args.dry_run:
+        valid = 0
+        for text, variant in runner.queue(set()):
+            if runner._compile(text, variant) is not None:
+                valid += 1
+        print(f"Fields: {len(runner.fields)}; templates: {len(templates)}")
+        print(f"Expressions that compile: {valid}")
+        return 0
+    summary = runner.run()
+    print(json.dumps({k: summary[k] for k in (
+        "simulations_used", "with_metrics", "passing", "compile_skipped_this_run"
+    )}, indent=2))
+    print(f"Summary: {runner.summary_path.resolve()}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     env_loaded = load_dotenv()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -572,6 +668,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(results, indent=2))
         return 0
+
+    if args.command == "volume":
+        return _run_volume(args)
 
     if args.command == "progress":
         repository = repository_from_env()

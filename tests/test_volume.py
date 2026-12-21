@@ -1,0 +1,179 @@
+import json
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+
+from alpha_orchestrator.catalog import CatalogService
+from alpha_orchestrator.fastexpr import ExpressionValidationError, FastExprCompiler
+from alpha_orchestrator.models import BrainConfig, SimulationPolicy
+from alpha_orchestrator.volume import (
+    VolumeRunner,
+    VolumeSettings,
+    expand_templates,
+    invert,
+    parse_expression,
+    select_fields,
+)
+
+
+class _Catalog:
+    catalog = None
+
+    @classmethod
+    def get(cls):
+        if cls.catalog is None:
+            cls.catalog = CatalogService()
+        return cls.catalog
+
+
+def _compiler():
+    catalog = _Catalog.get()
+    return FastExprCompiler(operators=catalog.operators, fields=catalog.fields)
+
+
+class ParseTests(unittest.TestCase):
+    def test_parses_nested_calls_keywords_and_groups(self):
+        compiler = _compiler()
+        field = select_fields(_Catalog.get().fields, BrainConfig(), max_fields=1)[0].id
+        node = parse_expression(
+            f"group_rank(winsorize(ts_mean({field}, 20), std=4), industry)", compiler
+        )
+        self.assertEqual(node.operator, "group_rank")
+        self.assertEqual(node.arguments[0].arguments[1].literal, 4)
+        self.assertEqual(node.arguments[1].literal, "industry")
+
+    def test_rejects_unknown_option_and_garbage(self):
+        compiler = _compiler()
+        with self.assertRaises(ExpressionValidationError):
+            parse_expression("winsorize(close, nope=4)", compiler)
+        with self.assertRaises(ExpressionValidationError):
+            parse_expression("rank(close))", compiler)
+
+    def test_invert_unwraps_a_leading_reverse(self):
+        self.assertEqual(invert("reverse(rank(x))"), "rank(x)")
+        self.assertEqual(invert("rank(x)"), "reverse(rank(x))")
+
+    def test_expansion_fills_every_slot_once(self):
+        fields = select_fields(_Catalog.get().fields, BrainConfig(), max_fields=3)
+        out = expand_templates(
+            ["rank(ts_mean({x}, {d}))", "group_rank({x}, {g})"],
+            fields,
+            windows=[20, 60],
+            groups=["industry"],
+        )
+        self.assertEqual(len(out), 3 * 2 + 3)
+        self.assertFalse(any("{" in text for text in out))
+
+
+def _fake_ace(sharpe_for):
+    fake = types.ModuleType("ace_lib")
+    fake.DEFAULT_CONFIG = {}
+    calls = {"multi": 0, "corr": 0}
+
+    def generate_alpha(regular, **kwargs):
+        return {
+            "type": "REGULAR",
+            "regular": regular,
+            "settings": {
+                "region": kwargs.get("region"),
+                "universe": kwargs.get("universe"),
+                "delay": kwargs.get("delay"),
+                "decay": kwargs.get("decay"),
+                "neutralization": kwargs.get("neutralization"),
+                "truncation": kwargs.get("truncation"),
+                "pasteurization": kwargs.get("pasteurization"),
+                "nanHandling": kwargs.get("nan_handling"),
+                "maxTrade": kwargs.get("max_trade"),
+            },
+        }
+
+    def multi(session, payloads, **kwargs):
+        calls["multi"] += len(payloads)
+        return [
+            {
+                "alpha_id": f"a{index}",
+                "simulate_data": item,
+                "is_stats": [
+                    {"sharpe": sharpe_for(item["regular"]), "fitness": 1.5, "turnover": 0.2}
+                ],
+                "is_tests": [{"name": "LOW_SHARPE", "result": "PASS"}],
+            }
+            for index, item in enumerate(payloads)
+        ]
+
+    def corr(name):
+        def check(session, alpha_id, threshold=0.7, timeout=None):
+            calls["corr"] += 1
+            return pd.DataFrame([{"name": name, "result": "PASS", "value": 0.1}])
+
+        return check
+
+    fake.generate_alpha = generate_alpha
+    fake.simulate_alpha_list_multi = multi
+    fake.simulate_alpha_list = multi
+    fake.check_self_corr_test = corr("SELF_CORRELATION")
+    fake.check_prod_corr_test = corr("PROD_CORRELATION")
+    return fake, calls
+
+
+class VolumeRunnerTests(unittest.TestCase):
+    def _runner(self, tmp, limit, templates):
+        catalog = _Catalog.get()
+        return VolumeRunner(
+            session=object(),
+            compiler=_compiler(),
+            fields=catalog.fields,
+            settings=VolumeSettings(
+                config=BrainConfig(),
+                templates=templates,
+                windows=[20],
+                max_simulations=limit,
+                max_fields=20,
+            ),
+            output_dir=Path(tmp),
+            policy=SimulationPolicy(max_concurrent_simulations=1),
+            log=lambda message: None,
+        )
+
+    def test_runs_to_budget_flips_negatives_and_resumes(self):
+        def sharpe(expression):
+            if expression.startswith("reverse("):
+                return 1.6
+            return -1.6 if "ts_mean" in expression else 0.2
+
+        fake, calls = _fake_ace(sharpe)
+        templates = ["rank(ts_mean({x}, {d}))", "rank(ts_zscore({x}, {d}))"]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            summary = self._runner(tmp, 30, templates).run()
+            self.assertEqual(summary["simulations_used"], 30)
+            self.assertEqual(calls["multi"], 30)
+            rows = [
+                json.loads(line)
+                for line in (Path(tmp) / "results.jsonl").read_text().splitlines()
+            ]
+            self.assertTrue(any(row["flipped_from"] for row in rows))
+            passing = (Path(tmp) / "passing.jsonl").read_text().splitlines()
+            self.assertTrue(passing)
+            # Correlation only for the passing (flipped) alphas.
+            self.assertEqual(calls["corr"], 2 * len(passing))
+
+            # A second run with a higher cap resumes and simulates only new ones.
+            again = self._runner(tmp, 35, templates).run()
+            self.assertEqual(again["simulations_used"], 35)
+            self.assertEqual(calls["multi"], 35)
+            keys = [
+                json.loads(line)["plan_key"]
+                for line in (Path(tmp) / "results.jsonl").read_text().splitlines()
+            ]
+            self.assertEqual(len(keys), len(set(keys)))
+
+
+if __name__ == "__main__":
+    unittest.main()

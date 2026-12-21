@@ -1,0 +1,600 @@
+"""High-volume template mode.
+
+Instead of asking the LLM planner for a few alphas per round, expand a set of
+expression templates across every type-compatible field, window and group,
+compile each expression locally (free), then keep every BRAIN simulation slot
+busy with full multi-simulation batches. Correlation is checked only for the
+alphas that already pass every other gate.
+
+Results are appended to ``results.jsonl`` as they arrive, so a run can be
+stopped and resumed without simulating anything twice.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import random
+import re
+import time
+from dataclasses import dataclass, field as dataclass_field
+from datetime import datetime, timezone
+from itertools import product
+from pathlib import Path
+from typing import Any, Callable, Iterable, Iterator, Optional
+
+from .brain import BrainExecutor, _simulation_key
+from .campaign_feedback import COST_SENSITIVE_REGIONS
+from .fastexpr import BUILTIN_FIELDS, ExpressionValidationError, FastExprCompiler
+from .models import (
+    AlphaCandidate,
+    BrainConfig,
+    EvaluationThresholds,
+    ExpressionNode,
+    FieldRecord,
+    SimulationOutcome,
+    SimulationPolicy,
+)
+
+logger = logging.getLogger(__name__)
+
+# Slots: {x} a data field, {d} a window length, {g} a group.
+DEFAULT_TEMPLATES: tuple[str, ...] = (
+    "rank(ts_mean({x}, {d}))",
+    "rank(ts_zscore({x}, {d}))",
+    "rank(ts_delta({x}, {d}))",
+    "reverse(rank(ts_delta({x}, {d})))",
+    "rank(ts_decay_linear({x}, {d}))",
+    "rank(ts_av_diff({x}, {d}))",
+    "rank(ts_ir({x}, {d}))",
+    "reverse(rank(ts_std_dev({x}, {d})))",
+    "rank(divide(ts_delta({x}, {d}), ts_std_dev({x}, {d})))",
+    "rank(ts_rank(ts_backfill({x}, lookback=60), {d}))",
+    "group_rank(ts_mean({x}, {d}), {g})",
+    "group_rank(ts_zscore({x}, {d}), {g})",
+    "group_rank(ts_rank({x}, {d}), {g})",
+    "reverse(group_rank(ts_delta({x}, {d}), {g}))",
+    "group_neutralize(ts_zscore({x}, {d}), {g})",
+    "group_neutralize(ts_decay_linear(rank({x}), {d}), {g})",
+    "group_zscore(ts_av_diff({x}, {d}), {g})",
+    "ts_decay_linear(group_rank(ts_backfill({x}, lookback=60), {g}), {d})",
+    "rank(winsorize(ts_zscore({x}, {d}), std=4))",
+    "reverse(group_rank(ts_ir({x}, {d}), {g}))",
+)
+DEFAULT_WINDOWS: tuple[int, ...] = (20, 60, 120, 250)
+DEFAULT_GROUPS: tuple[str, ...] = ("industry", "subindustry")
+# Windows for regions where trading costs dominate: slow signals only.
+LOW_TURNOVER_WINDOWS: tuple[int, ...] = (60, 120, 250)
+
+_TOKEN = re.compile(
+    r"\s*(?:(?P<number>-?\d+(?:\.\d+)?)|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<sym>[(),=]))"
+)
+
+
+def parse_expression(text: str, compiler: FastExprCompiler) -> ExpressionNode:
+    """Parse FASTEXPR text such as ``rank(ts_mean(close, 20))`` into a node.
+
+    Keyword options (``std=4``) are placed at their position in the
+    operator's signature, since the compiler takes positional arguments and
+    writes the names back itself.
+    """
+
+    tokens: list[tuple[str, str]] = []
+    position = 0
+    while position < len(text):
+        if text[position:].strip() == "":
+            break
+        match = _TOKEN.match(text, position)
+        if not match:
+            raise ExpressionValidationError(
+                f"cannot parse {text!r} at {text[position:position + 20]!r}"
+            )
+        kind = match.lastgroup or ""
+        tokens.append((kind, match.group(kind)))
+        position = match.end()
+
+    index = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[index] if index < len(tokens) else None
+
+    def take(expected: str | None = None) -> tuple[str, str]:
+        nonlocal index
+        token = peek()
+        if token is None or (expected is not None and token[1] != expected):
+            raise ExpressionValidationError(
+                f"expected {expected!r} in {text!r}, got {token!r}"
+            )
+        index += 1
+        return token
+
+    def node() -> ExpressionNode:
+        kind, value = take()
+        if kind == "number":
+            number = float(value)
+            literal = int(number) if number.is_integer() and "." not in value else number
+            return ExpressionNode(kind="literal", literal=literal)
+        if kind != "name":
+            raise ExpressionValidationError(f"unexpected {value!r} in {text!r}")
+        if value in {"true", "false"}:
+            return ExpressionNode(kind="literal", literal=value == "true")
+        nxt = peek()
+        if nxt is None or nxt[1] != "(":
+            if value in BUILTIN_FIELDS:
+                return ExpressionNode(kind="literal", literal=value)
+            return ExpressionNode(kind="field", field_id=value)
+        take("(")
+        positional: list[ExpressionNode] = []
+        keywords: dict[str, ExpressionNode] = {}
+        while peek() is not None and peek()[1] != ")":
+            if (
+                peek()[0] == "name"
+                and index + 1 < len(tokens)
+                and tokens[index + 1][1] == "="
+            ):
+                name = take()[1]
+                take("=")
+                keywords[name] = node()
+            else:
+                positional.append(node())
+            if peek() is not None and peek()[1] == ",":
+                take(",")
+        take(")")
+        arguments = positional
+        if keywords:
+            operator = compiler.operator_map.get(value)
+            parameters = (
+                compiler._signature_parameters(operator) if operator else None
+            ) or []
+            names = [part.split("=", 1)[0].strip() for part in parameters]
+            arguments = list(positional)
+            for name, argument in keywords.items():
+                if name not in names:
+                    raise ExpressionValidationError(
+                        f"{value} has no option {name!r}"
+                    )
+                slot = names.index(name)
+                if slot != len(arguments):
+                    raise ExpressionValidationError(
+                        f"{value}: option {name!r} cannot skip earlier arguments"
+                    )
+                arguments.append(argument)
+        return ExpressionNode(kind="operator", operator=value, arguments=arguments)
+
+    result = node()
+    if peek() is not None:
+        raise ExpressionValidationError(f"trailing text in {text!r}")
+    return result
+
+
+def invert(text: str) -> str:
+    """The expression with its sign flipped, unwrapping a leading reverse()."""
+
+    if text.startswith("reverse(") and text.endswith(")"):
+        inner = text[len("reverse("):-1]
+        depth = 0
+        for character in inner:
+            depth += character == "("
+            depth -= character == ")"
+            if depth < 0:
+                break
+        else:
+            if depth == 0:
+                return inner
+    return f"reverse({text})"
+
+
+def select_fields(
+    fields: Iterable[FieldRecord],
+    config: BrainConfig,
+    *,
+    dataset_ids: Optional[Iterable[str]] = None,
+    min_coverage: float = 0.6,
+    max_fields: int = 200,
+    seed: int = 0,
+) -> list[FieldRecord]:
+    """Numeric fields available for exactly this region, universe and delay."""
+
+    allowed = set(dataset_ids or [])
+    eligible = [
+        item
+        for item in fields
+        if item.type.upper() in {"MATRIX", "VECTOR"}
+        and item.instrument_type == config.instrument_type
+        and item.region == config.region
+        and item.universe == config.universe
+        and item.delay == config.delay
+        and (not allowed or item.dataset_id in allowed)
+        and (item.coverage is None or item.coverage >= min_coverage)
+    ]
+    # Take fields round-robin across datasets so every dataset is covered,
+    # best-covered first within each; ties are shuffled for variety.
+    rng = random.Random(seed)
+    rng.shuffle(eligible)
+    by_dataset: dict[str, list[FieldRecord]] = {}
+    for item in sorted(eligible, key=lambda item: -(item.coverage or 0)):
+        by_dataset.setdefault(item.dataset_id, []).append(item)
+    chosen: list[FieldRecord] = []
+    queues = list(by_dataset.values())
+    while queues and len(chosen) < max_fields:
+        for queue in list(queues):
+            if not queue:
+                queues.remove(queue)
+                continue
+            chosen.append(queue.pop(0))
+            if len(chosen) >= max_fields:
+                break
+    return chosen
+
+
+def expand_templates(
+    templates: Iterable[str],
+    fields: Iterable[FieldRecord],
+    *,
+    windows: Iterable[int] = DEFAULT_WINDOWS,
+    groups: Iterable[str] = DEFAULT_GROUPS,
+    seed: int = 0,
+) -> list[str]:
+    """Every distinct expression the templates produce, in a mixed order."""
+
+    templates = list(templates)
+    field_list = list(fields)
+    windows = list(windows)
+    groups = list(groups)
+    expressions: list[str] = []
+    seen: set[str] = set()
+    for template in templates:
+        group_options = groups if "{g}" in template else [None]
+        window_options = windows if "{d}" in template else [None]
+        for item, window, group in product(field_list, window_options, group_options):
+            text = template
+            text = text.replace("{x}", item.id)
+            if window is not None:
+                text = text.replace("{d}", str(window))
+            if group is not None:
+                text = text.replace("{g}", group)
+            if text not in seen:
+                seen.add(text)
+                expressions.append(text)
+    # Mix templates and fields so every batch covers many ideas.
+    random.Random(seed).shuffle(expressions)
+    return expressions
+
+
+@dataclass
+class VolumeSettings:
+    config: BrainConfig
+    templates: list[str] = dataclass_field(default_factory=lambda: list(DEFAULT_TEMPLATES))
+    windows: list[int] = dataclass_field(default_factory=lambda: list(DEFAULT_WINDOWS))
+    groups: list[str] = dataclass_field(default_factory=lambda: list(DEFAULT_GROUPS))
+    neutralizations: list[str] = dataclass_field(default_factory=list)
+    decays: list[int] = dataclass_field(default_factory=list)
+    dataset_ids: list[str] = dataclass_field(default_factory=list)
+    max_simulations: int = 500
+    max_fields: int = 200
+    min_coverage: float = 0.6
+    # Strong negatives are retested inverted (not in cost-heavy regions).
+    flip_sharpe: float = -1.0
+    seed: int = 0
+    batches_per_wave: int = 2
+
+
+def _candidate(node: ExpressionNode, settings: BrainConfig, text: str) -> AlphaCandidate:
+    return AlphaCandidate(
+        name=("Volume " + text)[:200],
+        rationale="Template expansion in high-volume mode.",
+        expression=node,
+        settings=settings,
+        settings_role="baseline",
+        settings_rationale="Settings chosen by the high-volume run configuration.",
+    )
+
+
+def _row(
+    outcome: SimulationOutcome,
+    settings: BrainConfig,
+    passed: bool,
+    *,
+    flipped_from: str | None = None,
+) -> dict[str, Any]:
+    metrics = outcome.metrics or {}
+    tests = outcome.tests or []
+    return {
+        "time": datetime.now(timezone.utc).isoformat(),
+        "key": _simulation_key(
+            (outcome.raw_result or {}).get("simulate_data") or {}
+        ),
+        "fastexpr": outcome.fastexpr,
+        "alpha_id": outcome.alpha_id,
+        "success": outcome.success,
+        "passed_gates": passed,
+        "flipped_from": flipped_from,
+        "settings": settings.model_dump(mode="json"),
+        "sharpe": metrics.get("sharpe"),
+        "fitness": metrics.get("fitness"),
+        "turnover": metrics.get("turnover"),
+        "returns": metrics.get("returns"),
+        "margin": metrics.get("margin"),
+        "failed_checks": [
+            str(test.get("name"))
+            for test in tests
+            if str(test.get("result", "")).upper() == "FAIL"
+        ],
+        "correlation": {
+            str(test.get("name")): {"result": test.get("result"), "value": test.get("value")}
+            for test in tests
+            if str(test.get("name", "")).upper()
+            in {"SELF_CORRELATION", "PROD_CORRELATION"}
+        },
+    }
+
+
+class VolumeRunner:
+    """Simulate template expansions at full concurrency, resumably."""
+
+    def __init__(
+        self,
+        *,
+        session: Any,
+        compiler: FastExprCompiler,
+        fields: Iterable[FieldRecord],
+        settings: VolumeSettings,
+        output_dir: Path,
+        policy: SimulationPolicy | None = None,
+        thresholds: EvaluationThresholds | None = None,
+        log: Callable[[str], None] = print,
+    ) -> None:
+        self.session = session
+        self.compiler = compiler
+        self.settings = settings
+        self.output_dir = Path(output_dir)
+        self.base_policy = policy or SimulationPolicy.from_env()
+        self.thresholds = thresholds or EvaluationThresholds()
+        self.log = log
+        self.fields = select_fields(
+            fields,
+            settings.config,
+            dataset_ids=settings.dataset_ids,
+            min_coverage=settings.min_coverage,
+            max_fields=settings.max_fields,
+            seed=settings.seed,
+        )
+        self.results_path = self.output_dir / "results.jsonl"
+        self.passing_path = self.output_dir / "passing.jsonl"
+        self.summary_path = self.output_dir / "summary.json"
+
+    # -- planning -------------------------------------------------------
+    def settings_variants(self) -> list[BrainConfig]:
+        base = self.settings.config
+        neutralizations = self.settings.neutralizations or [base.neutralization]
+        decays = self.settings.decays or [base.decay]
+        return [
+            base.model_copy(update={"neutralization": n, "decay": d})
+            for n, d in product(neutralizations, decays)
+        ]
+
+    def expressions(self) -> list[str]:
+        windows = self.settings.windows
+        if self.settings.config.region.upper() in COST_SENSITIVE_REGIONS:
+            windows = [w for w in windows if w >= min(LOW_TURNOVER_WINDOWS)] or list(
+                LOW_TURNOVER_WINDOWS
+            )
+        return expand_templates(
+            self.settings.templates,
+            self.fields,
+            windows=windows,
+            groups=self.settings.groups,
+            seed=self.settings.seed,
+        )
+
+    def _rows(self) -> list[dict[str, Any]]:
+        rows = []
+        if self.results_path.exists():
+            for line in self.results_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        return rows
+
+    def _done_keys(self) -> tuple[set[str], float]:
+        rows = self._rows()
+        keys = {row.get("plan_key") or "" for row in rows}
+        return keys, sum(float(row.get("attempts", 1)) for row in rows)
+
+    def _pending_flips(self, done: set[str]) -> list[tuple[str, BrainConfig, str]]:
+        """Flips owed by an earlier, interrupted run."""
+
+        pending = []
+        if self.settings.config.region.upper() in COST_SENSITIVE_REGIONS:
+            return pending
+        variants = {
+            (variant.neutralization, variant.decay): variant
+            for variant in self.settings_variants()
+        }
+        for row in self._rows():
+            sharpe = row.get("sharpe")
+            if row.get("flipped_from") or not isinstance(sharpe, (int, float)):
+                continue
+            if sharpe > self.settings.flip_sharpe:
+                continue
+            saved = row.get("settings") or {}
+            variant = variants.get((saved.get("neutralization"), saved.get("decay")))
+            text = row.get("plan_key", "").split("|", 1)[0]
+            if variant is None or not text:
+                continue
+            flipped = invert(text)
+            if self.plan_key(flipped, variant) not in done:
+                pending.append((flipped, variant, text))
+        return pending
+
+    @staticmethod
+    def plan_key(text: str, settings: BrainConfig) -> str:
+        return f"{text}|{settings.neutralization}|{settings.decay}"
+
+    def queue(self, done: set[str]) -> Iterator[tuple[str, BrainConfig]]:
+        for text in self.expressions():
+            for variant in self.settings_variants():
+                if self.plan_key(text, variant) not in done:
+                    yield text, variant
+
+    # -- running --------------------------------------------------------
+    def run(self) -> dict[str, Any]:
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        done, used = self._done_keys()
+        limit = self.settings.max_simulations
+        slots = self.base_policy.max_concurrent_simulations
+        batch = self.base_policy.max_multi_simulation_size
+        wave_size = slots * batch * max(1, self.settings.batches_per_wave)
+        self.log(
+            f"High-volume run: {len(self.fields)} fields, "
+            f"{len(self.settings.templates)} templates, {slots} slots x {batch}; "
+            f"{used} of {limit} simulations already used"
+        )
+        queue = self.queue(done)
+        flips = self._pending_flips(done)
+        compile_errors = 0
+        started = time.monotonic()
+        stats = {"simulated": 0, "passed": 0, "flipped": 0}
+        exhausted = False
+        while used < limit and not (exhausted and not flips):
+            room = min(wave_size, limit - used)
+            wave: list[tuple[AlphaCandidate, BrainConfig, str, str | None]] = []
+            while flips and len(wave) < room:
+                text, variant, parent = flips.pop(0)
+                compiled = self._compile(text, variant)
+                if compiled is not None:
+                    wave.append((compiled, variant, text, parent))
+            while len(wave) < room and not exhausted:
+                try:
+                    text, variant = next(queue)
+                except StopIteration:
+                    exhausted = True
+                    break
+                compiled = self._compile(text, variant)
+                if compiled is None:
+                    compile_errors += 1
+                    continue
+                wave.append((compiled, variant, text, None))
+            if not wave:
+                break
+            outcomes, attempts = self._simulate([item[0] for item in wave])
+            used += attempts
+            by_id = {item.candidate_id: item for item in outcomes}
+            with self.results_path.open("a", encoding="utf-8") as results, \
+                    self.passing_path.open("a", encoding="utf-8") as passing:
+                share = attempts / max(len(wave), 1)
+                for candidate, variant, text, parent in wave:
+                    outcome = by_id.get(candidate.id)
+                    if outcome is None:
+                        row = {
+                            "time": datetime.now(timezone.utc).isoformat(),
+                            "fastexpr": text,
+                            "success": False,
+                            "passed_gates": False,
+                            "flipped_from": parent,
+                            "settings": variant.model_dump(mode="json"),
+                        }
+                    else:
+                        passed = self._passes(outcome)
+                        row = _row(outcome, variant, passed, flipped_from=parent)
+                        stats["simulated"] += 1
+                        if passed:
+                            stats["passed"] += 1
+                            passing.write(json.dumps(row, default=str) + "\n")
+                        if self._should_flip(outcome, parent):
+                            flips.append((invert(text), variant, text))
+                            stats["flipped"] += 1
+                    row["plan_key"] = self.plan_key(text, variant)
+                    row["attempts"] = share
+                    results.write(json.dumps(row, default=str) + "\n")
+            elapsed = (time.monotonic() - started) / 60
+            self.log(
+                f"{used:.0f}/{limit} simulations, {stats['passed']} passing, "
+                f"{elapsed:.1f} min"
+            )
+        summary = self.summary(used=used, compile_errors=compile_errors, stats=stats)
+        self.summary_path.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+        return summary
+
+    def _compile(self, text: str, settings: BrainConfig) -> AlphaCandidate | None:
+        try:
+            node = parse_expression(text, self.compiler)
+            candidate = _candidate(node, settings, text)
+            repaired, _ = self.compiler.repair_redundant_vector_reducers(candidate)
+            self.compiler.compile(repaired)
+            return repaired
+        except (ExpressionValidationError, ValueError) as exc:
+            logger.debug("skipping %s: %s", text, exc)
+            return None
+
+    def _simulate(
+        self, candidates: list[AlphaCandidate]
+    ) -> tuple[list[SimulationOutcome], float]:
+        count = len(candidates)
+        policy = SimulationPolicy.model_construct(
+            **{
+                **self.base_policy.model_dump(),
+                "max_candidates_per_run": count,
+                "max_simulation_requests": math.ceil(
+                    count / self.base_policy.max_multi_simulation_size
+                ) + 1,
+            }
+        )
+        executor = BrainExecutor(
+            session=self.session,
+            compiler=self.compiler,
+            policy=policy,
+            thresholds=self.thresholds,
+        )
+        try:
+            outcomes = executor.simulate(candidates, include_yearly_stats=False)
+        except Exception as exc:  # keep going; the wave is counted as spent
+            logger.warning("wave failed: %s", exc)
+            return [], float(executor.attempts or count)
+        return outcomes, float(executor.attempts or count)
+
+    def _passes(self, outcome: SimulationOutcome) -> bool:
+        from .brain import DeterministicEvaluator
+
+        return DeterministicEvaluator(self.thresholds).evaluate(outcome).accepted
+
+    def _should_flip(self, outcome: SimulationOutcome, parent: str | None) -> bool:
+        if parent is not None:
+            return False
+        if self.settings.config.region.upper() in COST_SENSITIVE_REGIONS:
+            return False
+        try:
+            sharpe = float((outcome.metrics or {}).get("sharpe"))
+        except (TypeError, ValueError):
+            return False
+        return sharpe <= self.settings.flip_sharpe
+
+    def summary(
+        self, *, used: float, compile_errors: int, stats: dict[str, int]
+    ) -> dict[str, Any]:
+        rows = self._rows()
+        scored = [row for row in rows if isinstance(row.get("sharpe"), (int, float))]
+        scored.sort(key=lambda row: row["sharpe"], reverse=True)
+        failures: dict[str, int] = {}
+        for row in scored:
+            for name in row.get("failed_checks") or []:
+                failures[name] = failures.get(name, 0) + 1
+        return {
+            "simulations_used": round(used),
+            "results": len(rows),
+            "with_metrics": len(scored),
+            "passing": sum(1 for row in rows if row.get("passed_gates")),
+            "this_run": stats,
+            "compile_skipped_this_run": compile_errors,
+            "near_misses": [
+                {k: row.get(k) for k in ("fastexpr", "sharpe", "fitness", "turnover", "alpha_id", "failed_checks")}
+                for row in scored[:20]
+            ],
+            "failed_checks": dict(sorted(failures.items(), key=lambda kv: -kv[1])),
+            "results_file": str(self.results_path),
+            "passing_file": str(self.passing_path),
+        }

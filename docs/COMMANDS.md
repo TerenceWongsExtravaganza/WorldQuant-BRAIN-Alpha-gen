@@ -187,6 +187,38 @@ submit alphas automatically. Failed campaigns write the same file with status
 The top-level `current_iteration` records the most recent attempted round;
 `campaign.rounds_completed` separately records the latest completed round.
 
+## High-volume mode
+
+`volume` skips the LLM planner. It expands expression templates (slots `{x}`
+field, `{d}` window, `{g}` group) across every numeric field cached for the
+chosen region, universe and delay, compiles each locally, and keeps all
+`ALPHA_MAX_CONCURRENT_SIMULATIONS` slots busy with batches of 10.
+
+```bash
+# How many expressions would run (no BRAIN sign-in)
+python run_alpha_research.py volume --max-simulations 2000 --dry-run
+
+# Run, capped at 2,000 simulations including retries
+python run_alpha_research.py volume --region USA --max-simulations 2000
+
+# Your own templates, extra neutralizations, specific datasets
+python run_alpha_research.py volume --max-simulations 500 \
+  --templates my_templates.json --neutralizations INDUSTRY SUBINDUSTRY \
+  --datasets analyst_earnings_ibes news18
+```
+
+- Results stream to `research_runs/volume/<region>_<universe>_d<delay>/results.jsonl`;
+  alphas that pass every gate (correlation included) go to `passing.jsonl`, and
+  `summary.json` lists the top 20 near misses and the most-failed checks.
+- Rerun the same command (same `--output-dir`) to resume: nothing is
+  simulated twice, and `--max-simulations` is the total across runs.
+- Correlation is checked only for alphas that pass Sharpe, fitness, turnover
+  and every BRAIN check.
+- Outside CHN, an alpha with Sharpe at or below -1.0 is retried with its sign
+  flipped. In CHN (cost-dominated) flips are skipped and only windows of 60+
+  days are used.
+- Nothing is ever submitted.
+
 ## Plan with live catalog expansion
 
 Omit `--offline`. ACE reuses the saved session and sends a Persona link through
