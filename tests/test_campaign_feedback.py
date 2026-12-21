@@ -616,3 +616,84 @@ class CompileFailedRoundTests(unittest.TestCase):
         self.assertEqual(calls, [1, 2])
         self.assertEqual(result.planning_failures[0]["status"], "COMPILE_FAILED")
         self.assertIn("raw VECTOR", planner.call_args_list[1].args[0])
+
+
+class CorrelationGateTests(unittest.TestCase):
+    def _executor(self):
+        from alpha_orchestrator.brain import BrainExecutor
+
+        catalog = CatalogService()
+        compiler = FastExprCompiler(operators=catalog.operators, fields=catalog.fields)
+        return BrainExecutor(session=object(), compiler=compiler)
+
+    def _alpha(self, alpha_id, sharpe, fitness=1.2, turnover=0.3):
+        from alpha_orchestrator.models import SimulationOutcome
+
+        return SimulationOutcome(
+            candidate_id=alpha_id,
+            expression_hash=alpha_id,
+            fastexpr="rank(close)",
+            alpha_id=alpha_id,
+            success=True,
+            metrics={"sharpe": sharpe, "fitness": fitness, "turnover": turnover},
+            tests=[{"name": "LOW_SHARPE", "result": "PASS"}],
+        )
+
+    def test_correlation_is_checked_only_for_alphas_that_pass(self):
+        import types
+
+        import pandas as pd
+
+        checked = []
+
+        def make(name):
+            def check(session, alpha_id, threshold=0.7, timeout=None):
+                checked.append((name, alpha_id))
+                return pd.DataFrame(
+                    [{"name": name, "result": "PASS", "value": 0.2, "limit": threshold}]
+                )
+
+            return check
+
+        ace = types.SimpleNamespace(
+            check_self_corr_test=make("SELF_CORRELATION"),
+            check_prod_corr_test=make("PROD_CORRELATION"),
+        )
+        executor = self._executor()
+        good, weak = self._alpha("good", 1.6), self._alpha("weak", 0.87)
+        concentrated = self._alpha("concentrated", 1.6)
+        concentrated.tests = [{"name": "CONCENTRATED_WEIGHT", "result": "FAIL"}]
+        executor._add_correlations(ace, [good, weak, concentrated])
+
+        self.assertEqual({alpha for _, alpha in checked}, {"good"})
+        self.assertEqual(
+            {test["name"] for test in good.tests},
+            {"LOW_SHARPE", "SELF_CORRELATION", "PROD_CORRELATION"},
+        )
+        self.assertEqual(len(weak.tests), 1)
+
+    def test_timed_out_correlation_blocks_acceptance(self):
+        from alpha_orchestrator.brain import DeterministicEvaluator
+
+        outcome = self._alpha("good", 1.6)
+        outcome.tests.append(
+            {"name": "PROD_CORRELATION", "result": "PENDING", "value": None}
+        )
+        decision = DeterministicEvaluator().evaluate(outcome)
+        self.assertFalse(decision.accepted)
+        self.assertTrue(any("timed out" in reason for reason in decision.reasons))
+
+    def test_correlation_polling_stops_at_its_time_limit(self):
+        import ace_lib
+
+        class Response:
+            status_code = 200
+            headers = {"Retry-After": "1"}
+
+        class Session:
+            def get(self, url):
+                return Response()
+
+        with patch.object(ace_lib.time, "sleep"):
+            frame = ace_lib.check_prod_corr_test(Session(), "abc", timeout=0.1)
+        self.assertEqual(frame.iloc[0]["result"], "PENDING")

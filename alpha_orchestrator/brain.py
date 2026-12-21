@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import os
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
@@ -18,6 +20,8 @@ from .models import (
     SimulationOutcome,
     SimulationPolicy,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SimulationBudgetExceeded(RuntimeError):
@@ -107,6 +111,17 @@ def _simulation_key(simulate_data: dict[str, Any]) -> str:
     return str(simulate_data.get("regular", "")) + "|" + "|".join(normalized)
 
 
+def _correlation_timeout() -> float | None:
+    raw = os.getenv("ALPHA_CORRELATION_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return None
+    try:
+        return max(float(raw), 1.0)
+    except ValueError:
+        logger.warning("Ignoring ALPHA_CORRELATION_TIMEOUT_SECONDS=%r", raw)
+        return None
+
+
 class BrainExecutor:
     def __init__(
         self,
@@ -114,8 +129,12 @@ class BrainExecutor:
         session: Any,
         compiler: FastExprCompiler,
         policy: SimulationPolicy | None = None,
+        thresholds: EvaluationThresholds | None = None,
     ) -> None:
         self.session = session
+        # Correlation checks are slow and rate-limited, so they run only for
+        # alphas that already clear these gates.
+        self.thresholds = thresholds or EvaluationThresholds()
         self.policy = policy or SimulationPolicy.from_env()
         self.compiler = compiler
         self.budget = SimulationBudget(self.policy)
@@ -175,8 +194,8 @@ class BrainExecutor:
         simulation_config = {
             **ace.DEFAULT_CONFIG,
             "get_stats": include_yearly_stats,
-            "check_self_corr": include_correlations,
-            "check_prod_corr": include_correlations,
+            "check_self_corr": False,
+            "check_prod_corr": False,
         }
         results = ace.simulate_alpha_list_multi(
             self.session,
@@ -219,7 +238,74 @@ class BrainExecutor:
             outcomes = [
                 replaced.pop(item.candidate_id, item) for item in outcomes
             ] + list(replaced.values())
+        if include_correlations:
+            self._add_correlations(ace, outcomes)
         return outcomes
+
+    def passes_quality_gates(self, outcome: SimulationOutcome) -> bool:
+        """True when Sharpe, fitness and turnover clear the thresholds and no
+        BRAIN check failed."""
+
+        if not outcome.success:
+            return False
+        metrics = outcome.metrics
+        try:
+            sharpe = float(metrics.get("sharpe"))
+            fitness = float(metrics.get("fitness"))
+            turnover = float(metrics.get("turnover"))
+        except (TypeError, ValueError):
+            return False
+        limits = self.thresholds
+        if limits.require_no_failed_tests and any(
+            str(test.get("result", "")).upper() == "FAIL" for test in outcome.tests
+        ):
+            return False
+        return (
+            sharpe >= limits.min_sharpe
+            and fitness >= limits.min_fitness
+            and limits.min_turnover <= turnover <= limits.max_turnover
+        )
+
+    def _add_correlations(self, ace: Any, outcomes: list[SimulationOutcome]) -> None:
+        """Check self and production correlation for alphas worth submitting.
+
+        An alpha that already fails Sharpe, fitness or turnover is rejected
+        whatever its correlation, so asking BRAIN about it only spends rate
+        limit. Each check has a time limit (ace_lib.CORRELATION_TIMEOUT_SECONDS,
+        or ALPHA_CORRELATION_TIMEOUT_SECONDS) and reports PENDING when BRAIN
+        does not answer in time.
+        """
+
+        timeout = _correlation_timeout()
+        for outcome in outcomes:
+            if not self.passes_quality_gates(outcome):
+                continue
+            records = []
+            for check, threshold in (
+                (ace.check_self_corr_test, self.thresholds.max_self_correlation),
+                (
+                    ace.check_prod_corr_test,
+                    self.thresholds.max_production_correlation,
+                ),
+            ):
+                try:
+                    frame = check(
+                        self.session,
+                        outcome.alpha_id,
+                        threshold=threshold,
+                        timeout=timeout,
+                    )
+                    records.extend(_json_safe(frame) or [])
+                except Exception as exc:  # keep the run going
+                    logger.warning(
+                        "Correlation check failed for %s: %s", outcome.alpha_id, exc
+                    )
+            names = {str(item.get("name", "")).upper() for item in records}
+            outcome.tests = [
+                test
+                for test in outcome.tests
+                if str(test.get("name", "")).upper() not in names
+            ] + records
 
     @staticmethod
     def _outcomes(
@@ -303,6 +389,12 @@ class DeterministicEvaluator:
         for test in outcome.tests:
             name = str(test.get("name", "")).upper()
             value = test.get("value")
+            if str(test.get("result", "")).upper() == "PENDING":
+                reasons.append(
+                    f"{name.lower().replace('_', ' ')} check timed out; "
+                    "re-check it on BRAIN before submitting"
+                )
+                continue
             if value is None:
                 continue
             if (

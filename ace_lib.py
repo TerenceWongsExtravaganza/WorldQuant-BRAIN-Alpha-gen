@@ -774,7 +774,39 @@ def multisimulation_progress(
     return {"completed": True, "result": children_list}
 
 
-def get_prod_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
+CORRELATION_TIMEOUT_SECONDS = 180.0
+
+
+class CorrelationTimeout(Exception):
+    """BRAIN kept answering "retry later" past the correlation time limit."""
+
+
+def _poll_correlation(s: SingleSession, url: str, timeout: float | None = None):
+    """GET a correlation endpoint, honouring Retry-After, up to a time limit.
+
+    BRAIN can answer "try again in 1 second" for hours, so an unbounded loop
+    can freeze a whole run. Raises CorrelationTimeout when the limit passes.
+    """
+
+    limit = CORRELATION_TIMEOUT_SECONDS if timeout is None else timeout
+    deadline = time.monotonic() + limit
+    while True:
+        result = s.get(url)
+        retry_after = result.headers.get("Retry-After")
+        if result.status_code == 429 and not retry_after:
+            retry_after = "5"
+        if not retry_after:
+            return result
+        try:
+            wait = max(float(retry_after), 0.5)
+        except ValueError:
+            wait = 1.0
+        if time.monotonic() + wait > deadline:
+            raise CorrelationTimeout(f"no answer from {url} within {limit:.0f} seconds")
+        time.sleep(wait)
+
+
+def get_prod_corr(s: SingleSession, alpha_id: str, timeout: float | None = None) -> pd.DataFrame:
     """
     Retrieve the production correlation data for a specific alpha.
 
@@ -789,12 +821,9 @@ def get_prod_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
         requests.exceptions.RequestException: If there's an error in the API request.
     """
 
-    while True:
-        result = s.get(brain_api_url + "/alphas/" + alpha_id + "/correlations/prod")
-        if "retry-after" in result.headers:
-            time.sleep(float(result.headers["Retry-After"]))
-        else:
-            break
+    result = _poll_correlation(
+        s, brain_api_url + "/alphas/" + alpha_id + "/correlations/prod", timeout
+    )
     if result.json().get("records", 0) == 0:
         logger.warning(f"Failed to get production correlation for alpha_id {alpha_id}. {result.json()}")
         return pd.DataFrame()
@@ -806,7 +835,9 @@ def get_prod_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
     return prod_corr_df
 
 
-def check_prod_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7) -> pd.DataFrame:
+def check_prod_corr_test(
+    s: SingleSession, alpha_id: str, threshold: float = 0.7, timeout: float | None = None
+) -> pd.DataFrame:
     """
     Check if the alpha's production correlation passes a specified threshold.
 
@@ -822,7 +853,13 @@ def check_prod_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7
         requests.exceptions.RequestException: If there's an error in the API request.
     """
 
-    prod_corr_df = get_prod_corr(s, alpha_id)
+    try:
+        prod_corr_df = get_prod_corr(s, alpha_id, timeout)
+    except CorrelationTimeout as exc:
+        logger.warning("%s", exc)
+        return pd.DataFrame(
+            [{"name": "PROD_CORRELATION", "result": "PENDING", "limit": threshold, "value": None, "alpha_id": alpha_id}]
+        )
     if prod_corr_df.empty:
         result = [
             {
@@ -847,7 +884,7 @@ def check_prod_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7
     return pd.DataFrame(result)
 
 
-def get_self_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
+def get_self_corr(s: SingleSession, alpha_id: str, timeout: float | None = None) -> pd.DataFrame:
     """
     Retrieve the self-correlation data for a specific alpha.
 
@@ -862,12 +899,9 @@ def get_self_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
         requests.exceptions.RequestException: If there's an error in the API request.
     """
 
-    while True:
-        result = s.get(brain_api_url + "/alphas/" + alpha_id + "/correlations/self")
-        if "retry-after" in result.headers:
-            time.sleep(float(result.headers["Retry-After"]))
-        else:
-            break
+    result = _poll_correlation(
+        s, brain_api_url + "/alphas/" + alpha_id + "/correlations/self", timeout
+    )
     if result.json().get("records", 0) == 0:
         logger.warning(f"Failed to get self correlation for alpha_id {alpha_id}. {result.json()}")
         return pd.DataFrame()
@@ -885,7 +919,9 @@ def get_self_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
     return self_corr_df
 
 
-def check_self_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7) -> pd.DataFrame:
+def check_self_corr_test(
+    s: SingleSession, alpha_id: str, threshold: float = 0.7, timeout: float | None = None
+) -> pd.DataFrame:
     """
     Check if the alpha's self-correlation passes a specified threshold.
 
@@ -901,7 +937,13 @@ def check_self_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7
         requests.exceptions.RequestException: If there's an error in the API request.
     """
 
-    self_corr_df = get_self_corr(s, alpha_id)
+    try:
+        self_corr_df = get_self_corr(s, alpha_id, timeout)
+    except CorrelationTimeout as exc:
+        logger.warning("%s", exc)
+        return pd.DataFrame(
+            [{"name": "SELF_CORRELATION", "result": "PENDING", "limit": threshold, "value": None, "alpha_id": alpha_id}]
+        )
     if self_corr_df.empty:
         result = [
             {
