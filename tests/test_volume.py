@@ -289,6 +289,35 @@ class VolumeRunnerTests(unittest.TestCase):
             ]
             self.assertEqual(len(keys), len(set(keys)))
 
+    def test_other_datasets_fill_the_z_slot(self):
+        fields = _Catalog.get().fields
+        datasets = sorted({item.dataset_id for item in fields if item.region == "USA"})
+        first, second = datasets[:2]
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = VolumeRunner(
+                session=object(),
+                compiler=_compiler(),
+                fields=fields,
+                settings=VolumeSettings(
+                    config=BrainConfig(),
+                    templates=["add(rank({x}), rank({z}))"],
+                    dataset_ids=[first],
+                    partner_dataset_ids=[second],
+                    min_coverage=0.0,
+                ),
+                output_dir=Path(tmp),
+                policy=SimulationPolicy(),
+                log=lambda message: None,
+            )
+            texts = runner.expressions()
+        by_id = {item.id: item.dataset_id for item in fields if item.region == "USA"}
+        self.assertTrue(texts)
+        for text in texts:
+            x, z = text[len("add(rank("):-2].split("), rank(")
+            self.assertEqual((by_id[x], by_id[z]), (first, second))
+        with self.assertRaises(ValueError):
+            expand_templates(["rank({z})"], fields[:1])
+
     def test_a_new_run_skips_what_earlier_runs_simulated(self):
         fake, _ = _fake_ace(lambda expression: 0.2)
         with tempfile.TemporaryDirectory() as tmp, patch.dict(

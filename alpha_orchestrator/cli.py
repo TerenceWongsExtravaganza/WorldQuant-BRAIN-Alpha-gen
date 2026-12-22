@@ -178,6 +178,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="only use fields from these dataset IDs (fetched if not cached)",
     )
     volume_parser.add_argument(
+        "--partner-datasets", nargs="*", default=[],
+        help="where {z} fields in templates come from (fetched if not cached)",
+    )
+    volume_parser.add_argument(
+        "--partners", type=int, default=3,
+        help="how many {y} fields to pair with each {x} (default 3)",
+    )
+    volume_parser.add_argument(
         "--templates", type=Path, default=None,
         help="JSON list of templates with {x} field, {d} window, {g} group slots",
     )
@@ -525,6 +533,8 @@ def _run_volume(args: argparse.Namespace) -> int:
         neutralizations=args.neutralizations or [],
         decays=args.decays or [],
         dataset_ids=args.datasets,
+        partner_dataset_ids=args.partner_datasets,
+        partners_per_field=args.partners,
         max_simulations=args.max_simulations,
         max_fields=args.max_fields,
         min_coverage=args.min_coverage,
@@ -539,7 +549,7 @@ def _run_volume(args: argparse.Namespace) -> int:
     # A dry run stays offline unless a refresh was asked for.
     if not args.dry_run or args.refresh_fields:
         catalog.session = _session(False)
-        wanted = set(args.datasets)
+        wanted = set(args.datasets) | set(args.partner_datasets)
         if args.refresh_fields and not wanted:
             wanted = {
                 item.dataset_id

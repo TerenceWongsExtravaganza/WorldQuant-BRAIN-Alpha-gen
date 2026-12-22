@@ -1,0 +1,10 @@
+[
+  "group_rank(reverse(ts_corr({x}, {y}, {d})), {g})",
+  "group_rank(reverse(ts_corr({x}, {y}, {d})), bucket(rank(ts_mean(predicted_daily_volume_from_pva20_image, 20)), range=\"0.1, 1, 0.1\"))",
+  "group_neutralize(group_rank(reverse(ts_corr({x}, {y}, {d})), {g}), bucket(rank(ts_mean(predicted_daily_volume_from_pva20_image, 20)), range=\"0.1, 1, 0.1\"))",
+  "add(group_rank(reverse(ts_corr({x}, {y}, {d})), {g}), group_rank(ts_zscore({z}, {d}), {g}))",
+  "add(group_rank(reverse(ts_corr({x}, {y}, {d})), {g}), reverse(group_rank(ts_zscore({z}, {d}), {g})))",
+  "group_rank(multiply(rank(reverse(ts_corr({x}, {y}, {d}))), rank({z})), {g})",
+  "group_rank(reverse(ts_corr({x}, {z}, {d})), {g})",
+  "trade_when(greater(abs(ts_zscore({z}, 20)), 1), group_rank(reverse(ts_corr({x}, {y}, {d})), {g}), -1)"
+]

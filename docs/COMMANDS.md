@@ -231,6 +231,10 @@ python run_alpha_research.py volume --max-simulations 500 \
   `STOP` in the output folder. Delete it before resuming.
 - A new output folder skips alphas already simulated by other runs saved
   beside it for the same region, universe and delay.
+- `templates/news_rework.json` mixes a pair of news fields with a field from
+  another dataset (`{z}`, taken from `--partner-datasets`), and compares stocks
+  within liquidity groups. `--partners` sets how many `{y}` fields each `{x}`
+  is paired with.
 - `templates/two_field.json` is a ready-made, mostly two-field set for
   `--templates`.
 - Artefact guards: before a correlation check, an alpha is rejected if it

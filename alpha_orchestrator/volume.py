@@ -383,8 +383,17 @@ def expand_templates(
     groups: Iterable[str] = DEFAULT_GROUPS,
     seed: int = 0,
     sign_mirrors: bool = True,
+    partners_per_field: int = PARTNERS_PER_FIELD,
+    other_fields: Iterable[FieldRecord] = (),
 ) -> list[str]:
-    """Every distinct expression the templates produce, in a mixed order."""
+    """Every distinct expression the templates produce, in a mixed order.
+
+    ``{y}`` is another field from the dataset of ``{x}``. ``{z}`` is a field
+    from ``other_fields``, drawn at random for each expression, which makes a
+    crowded idea more original by mixing in unrelated data.
+    """
+
+    others_pool = [item.id for item in other_fields]
 
     templates = list(templates)
     field_list = list(fields)
@@ -400,7 +409,7 @@ def expand_templates(
     for item in field_list:
         others = [other.id for other in by_dataset[item.dataset_id] if other.id != item.id]
         rng.shuffle(others)
-        partners[item.id] = others[:PARTNERS_PER_FIELD]
+        partners[item.id] = others[:partners_per_field]
     for template in templates:
         group_options = groups if "{g}" in template else [None]
         window_options = windows if "{d}" in template else [None]
@@ -423,6 +432,11 @@ def expand_templates(
                 text = text.replace("{d}", str(window))
             if group is not None:
                 text = text.replace("{g}", group)
+            if "{z}" in text:
+                choices = [name for name in others_pool if name != item.id]
+                if not choices:
+                    raise ValueError("templates with {z} need --partner-datasets")
+                text = text.replace("{z}", rng.choice(choices))
             if text not in seen:
                 seen.add(text)
                 expressions.append(text)
@@ -440,6 +454,9 @@ class VolumeSettings:
     neutralizations: list[str] = dataclass_field(default_factory=list)
     decays: list[int] = dataclass_field(default_factory=list)
     dataset_ids: list[str] = dataclass_field(default_factory=list)
+    # Where {z} fields come from, and how many {y} partners each {x} gets.
+    partner_dataset_ids: list[str] = dataclass_field(default_factory=list)
+    partners_per_field: int = PARTNERS_PER_FIELD
     # Skip datasets with more BRAIN users than this (crowded data).
     max_dataset_users: Optional[float] = None
     # Only fields BRAIN tags underutilized (announced 9 Dec 2026 as not
@@ -538,16 +555,26 @@ class VolumeRunner:
         self.base_policy = policy or SimulationPolicy.from_env()
         self.thresholds = thresholds or EvaluationThresholds()
         self.log = log
-        self.fields = select_fields(
-            fields,
-            settings.config,
-            dataset_ids=settings.dataset_ids,
-            min_coverage=settings.min_coverage,
-            max_fields=settings.max_fields,
-            seed=settings.seed,
-            dataset_users=dataset_users,
-            max_dataset_users=settings.max_dataset_users,
-            underutilized_only=settings.underutilized_only,
+        fields = list(fields)
+
+        def choose(dataset_ids: list[str]) -> list[FieldRecord]:
+            return select_fields(
+                fields,
+                settings.config,
+                dataset_ids=dataset_ids,
+                min_coverage=settings.min_coverage,
+                max_fields=settings.max_fields,
+                seed=settings.seed,
+                dataset_users=dataset_users,
+                max_dataset_users=settings.max_dataset_users,
+                underutilized_only=settings.underutilized_only,
+            )
+
+        self.fields = choose(settings.dataset_ids)
+        self.other_fields = (
+            choose(settings.partner_dataset_ids)
+            if settings.partner_dataset_ids
+            else []
         )
         self.results_path = self.output_dir / "results.jsonl"
         self.passing_path = self.output_dir / "passing.jsonl"
@@ -579,6 +606,8 @@ class VolumeRunner:
             windows=windows,
             groups=self.settings.groups,
             seed=self.settings.seed,
+            partners_per_field=self.settings.partners_per_field,
+            other_fields=self.other_fields,
             sign_mirrors=(
                 self.settings.config.region.upper() not in COST_SENSITIVE_REGIONS
             ),
