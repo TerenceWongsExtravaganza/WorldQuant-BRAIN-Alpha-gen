@@ -188,6 +188,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="simulate each expression under each of these",
     )
     volume_parser.add_argument("--decays", nargs="*", type=int, default=None)
+    volume_parser.add_argument(
+        "--batch-size", type=int, default=10, choices=range(1, 11), metavar="1-10",
+        help="alphas per BRAIN request (1 sends each alone, for regions that refuse batches)",
+    )
     volume_parser.add_argument("--max-fields", type=int, default=200)
     volume_parser.add_argument(
         "--max-dataset-users", type=float, default=None,
@@ -523,6 +527,10 @@ def _run_volume(args: argparse.Namespace) -> int:
         for dataset_id in args.datasets:
             catalog.ensure_dataset_fields(dataset_id, config)
     policy = SimulationPolicy.from_env()
+    if args.batch_size != policy.max_multi_simulation_size:
+        policy = SimulationPolicy.model_construct(
+            **{**policy.model_dump(), "max_multi_simulation_size": args.batch_size}
+        )
     compiler = FastExprCompiler(
         operators=catalog.operators, fields=catalog.fields, policy=policy
     )

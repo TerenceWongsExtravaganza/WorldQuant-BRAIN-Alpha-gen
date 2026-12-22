@@ -782,10 +782,20 @@ def multisimulation_progress(
 
     simulation_progress_url = simulate_response.headers["Location"]
     error_flag = False
+    failures = 0
     while True:
         simulation_progress_response = s.get(simulation_progress_url)
         if simulation_progress_response.status_code // 100 != 2:
+            # Give up on a batch BRAIN keeps erroring on instead of hanging.
+            failures += 1
+            if failures > 3:
+                logger.error(
+                    f"Multi-simulation {simulation_progress_url} failed, "
+                    f"status {simulation_progress_response.status_code}"
+                )
+                return {"completed": False, "result": {}}
             time.sleep(30)
+            continue
         if simulation_progress_response.headers.get("Retry-After", 0) == 0:
             if simulation_progress_response.json().get("status", "ERROR") == "ERROR":
                 error_flag = True
@@ -1356,7 +1366,9 @@ def simulate_alpha_list_multi(
     Raises:
         requests.exceptions.RequestException: If there's an error in the API requests.
     """
-    if (limit_of_multi_simulations < 2) or (limit_of_multi_simulations > 10):
+    # 1 is allowed: each alpha is then sent on its own (simulate_multi_alpha
+    # falls back to a single simulation), for regions that refuse batches.
+    if (limit_of_multi_simulations < 1) or (limit_of_multi_simulations > 10):
         logger.warning("Limit of multi-simulation should be 2..10, will be set to 10")
         limit_of_multi_simulations = 10
     if (limit_of_concurrent_simulations < 1) or (limit_of_concurrent_simulations > 8):
