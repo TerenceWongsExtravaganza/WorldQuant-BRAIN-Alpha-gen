@@ -421,6 +421,24 @@ class VolumeRunnerTests(unittest.TestCase):
         too_short = [0.0] * 2400 + [1.0] * 100
         self.assertEqual(pnl_concentration(too_short, limits)["result"], "FAIL")
 
+    def test_a_simulation_that_never_finishes_is_given_up(self):
+        import itertools
+
+        import ace_lib
+
+        class Response:
+            status_code = 201
+            headers = {"Location": "url", "Retry-After": "5"}
+            text = ""
+
+        session = type("S", (), {"get": lambda self, url: Response()})()
+        for poll in (ace_lib.multisimulation_progress, ace_lib.simulation_progress):
+            clock = itertools.count(0, 400)
+            with patch.object(ace_lib.time, "sleep"), patch.object(
+                ace_lib.time, "monotonic", lambda: next(clock)
+            ):
+                self.assertFalse(poll(session, Response())["completed"])
+
     def test_missing_pnl_never_passes(self):
         fake, calls = _fake_ace(lambda expression: 1.0)
 

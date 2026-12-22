@@ -690,7 +690,11 @@ def simulation_progress(
     simulation_progress_url = simulate_response.headers["Location"]
     error_flag = False
     retry_count = 0
+    deadline = time.monotonic() + SIMULATION_TIMEOUT_SECONDS
     while True:
+        if time.monotonic() > deadline:
+            logger.error(f"Simulation {simulation_progress_url} never finished; giving up")
+            return {"completed": False, "result": {}}
         simulation_progress_response = s.get(simulation_progress_url)
         if simulation_progress_response.status_code // 100 != 2:
             logger.error(
@@ -783,7 +787,11 @@ def multisimulation_progress(
     simulation_progress_url = simulate_response.headers["Location"]
     error_flag = False
     failures = 0
+    deadline = time.monotonic() + SIMULATION_TIMEOUT_SECONDS
     while True:
+        if time.monotonic() > deadline:
+            logger.error(f"Multi-simulation {simulation_progress_url} never finished; giving up")
+            return {"completed": False, "result": {}}
         simulation_progress_response = s.get(simulation_progress_url)
         if simulation_progress_response.status_code // 100 != 2:
             # Give up on a batch BRAIN keeps erroring on instead of hanging.
@@ -832,6 +840,9 @@ def multisimulation_progress(
 
 
 CORRELATION_TIMEOUT_SECONDS = 180.0
+# BRAIN occasionally never finishes a simulation. Batches of 10 normally take
+# 2 to 9 minutes; past this limit the batch is given up as unresolved.
+SIMULATION_TIMEOUT_SECONDS = 1500.0
 
 
 class CorrelationTimeout(Exception):
