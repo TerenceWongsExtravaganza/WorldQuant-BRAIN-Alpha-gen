@@ -221,7 +221,8 @@ python run_alpha_research.py volume --max-simulations 500 \
   does not answer for (outage, rate limit) stays queued.
 - Artefact guards: before a correlation check, an alpha is rejected if it
   holds fewer than 20 stocks on average, makes over half its profit in its 10
-  best days, or trades on under half of all days. Currency codes, dates and
+  best days, or trades on under half of the days since its first trade (or
+  under 252 days in all). Currency codes, dates and
   forecast/actual flags are never used as fields.
 - `--recheck-correlations` runs only the correlation engine over the queue
   (no simulations), e.g. after an outage.

@@ -520,7 +520,8 @@ class EvaluationThresholds(BaseModel):
     # days (one alpha made 97% of its PnL in 10 days holding under one stock).
     min_holdings: int = 20
     max_best_10_day_share: float = 0.50
-    min_active_day_share: float = 0.50
+    min_active_day_share: float = 0.50  # counted from the first trade
+    min_active_days: int = 252
     require_no_failed_tests: bool = True
 
 

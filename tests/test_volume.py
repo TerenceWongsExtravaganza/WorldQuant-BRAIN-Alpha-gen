@@ -333,6 +333,19 @@ class VolumeRunnerTests(unittest.TestCase):
             self.assertEqual(runner.recheck_pending_correlations()["artefacts"], 0)
             self.assertFalse(runner.correlation_pending({**row, "holdings": 0.0}))
 
+    def test_short_history_is_allowed_but_rare_trading_is_not(self):
+        from alpha_orchestrator.models import EvaluationThresholds
+        from alpha_orchestrator.volume import pnl_concentration
+
+        limits = EvaluationThresholds()
+        new_dataset = [0.0] * 1900 + [1.0] * 600
+        self.assertEqual(pnl_concentration(new_dataset, limits)["result"], "PASS")
+        # 83 active days of 360 since the first trade.
+        rare = [0.0] * 2140 + ([1.0] + [0.0] * 3) * 83 + [0.0] * 28
+        self.assertEqual(pnl_concentration(rare, limits)["result"], "FAIL")
+        too_short = [0.0] * 2400 + [1.0] * 100
+        self.assertEqual(pnl_concentration(too_short, limits)["result"], "FAIL")
+
     def test_missing_pnl_never_passes(self):
         fake, calls = _fake_ace(lambda expression: 1.0)
 

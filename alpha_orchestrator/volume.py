@@ -918,14 +918,21 @@ def pnl_concentration(daily: Any, limits: EvaluationThresholds) -> dict[str, Any
     if not values or total <= 0:
         return {"result": "FAIL", "best_10_day_share": None, "active_day_share": 0.0}
     best = sum(sorted(values, reverse=True)[:10]) / total
-    active = sum(1 for value in values if value != 0) / len(values)
+    # Count from the first trade, so a dataset with a short history is not
+    # mistaken for an alpha that rarely trades.
+    first = next(index for index, value in enumerate(values) if value != 0)
+    active_days = sum(1 for value in values if value != 0)
+    active = active_days / (len(values) - first)
     passed = (
-        best <= limits.max_best_10_day_share and active >= limits.min_active_day_share
+        best <= limits.max_best_10_day_share
+        and active >= limits.min_active_day_share
+        and active_days >= limits.min_active_days
     )
     return {
         "result": "PASS" if passed else "FAIL",
         "best_10_day_share": round(best, 3),
         "active_day_share": round(active, 3),
+        "active_days": active_days,
     }
 
 
