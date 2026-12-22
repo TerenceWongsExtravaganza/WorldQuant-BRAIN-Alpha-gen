@@ -623,6 +623,8 @@ class VolumeRunner:
                 f"{used:.0f}/{limit} simulations, {stats['passed']} passing, "
                 f"{elapsed:.1f} min"
             )
+        if "stopped" not in stats:
+            stats["correlation_rechecked"] = self.recheck_pending_correlations()
         summary = self.summary(used=used, compile_errors=compile_errors, stats=stats)
         self.summary_path.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
         return summary
@@ -671,6 +673,72 @@ class VolumeRunner:
 
         return DeterministicEvaluator(self.thresholds).evaluate(outcome).accepted
 
+    @staticmethod
+    def correlation_pending(row: dict[str, Any]) -> bool:
+        """Passed everything else, but a correlation check timed out."""
+
+        correlation = row.get("correlation") or {}
+        return (
+            not row.get("passed_gates")
+            and not row.get("failed_checks")
+            and any(
+                str((item or {}).get("result", "")).upper() == "PENDING"
+                for item in correlation.values()
+            )
+        )
+
+    def recheck_pending_correlations(self, timeout: float = 600.0) -> dict[str, int]:
+        """Retry timed-out correlation checks once more, with a longer limit.
+
+        Only alphas that passed every other gate are rechecked. Outcomes go
+        to rechecked.jsonl (so each alpha is rechecked once) and, when both
+        checks pass, to passing.jsonl.
+        """
+
+        import ace_lib as ace
+
+        rechecked_path = self.output_dir / "rechecked.jsonl"
+        already = set()
+        if rechecked_path.exists():
+            for line in rechecked_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    already.add(json.loads(line).get("alpha_id"))
+                except json.JSONDecodeError:
+                    continue
+        counts = {"rechecked": 0, "passed": 0}
+        for row in self._rows():
+            alpha_id = row.get("alpha_id")
+            if not alpha_id or alpha_id in already or not self.correlation_pending(row):
+                continue
+            already.add(alpha_id)
+            results: dict[str, Any] = {}
+            for name, check, limit in (
+                ("SELF_CORRELATION", ace.check_self_corr_test, self.thresholds.max_self_correlation),
+                ("PROD_CORRELATION", ace.check_prod_corr_test, self.thresholds.max_production_correlation),
+            ):
+                try:
+                    frame = check(self.session, alpha_id, threshold=limit, timeout=timeout)
+                    record = frame.to_dict(orient="records")[0]
+                    results[name] = {"result": record.get("result"), "value": record.get("value")}
+                except Exception as exc:  # keep going
+                    results[name] = {"result": "PENDING", "error": str(exc)}
+            passed = all(
+                str(item.get("result", "")).upper() == "PASS" for item in results.values()
+            )
+            update = {**row, "correlation": results, "passed_gates": passed, "rechecked": True}
+            with rechecked_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(update, default=str) + "\n")
+            if passed:
+                with self.passing_path.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(update, default=str) + "\n")
+                counts["passed"] += 1
+            counts["rechecked"] += 1
+            self.log(
+                f"Correlation recheck {alpha_id}: "
+                + ", ".join(f"{k} {v.get('result')} {v.get('value')}" for k, v in results.items())
+            )
+        return counts
+
     def summary(
         self, *, used: float, compile_errors: int, stats: dict[str, int]
     ) -> dict[str, Any]:
@@ -685,7 +753,9 @@ class VolumeRunner:
             "simulations_used": round(used),
             "results": len(rows),
             "with_metrics": len(scored),
-            "passing": sum(1 for row in rows if row.get("passed_gates")),
+            "passing": sum(1 for row in rows if row.get("passed_gates"))
+            + int((stats.get("correlation_rechecked") or {}).get("passed", 0)),
+            "correlation_pending": sum(1 for row in rows if self.correlation_pending(row)),
             "this_run": stats,
             "compile_skipped_this_run": compile_errors,
             "near_misses": [

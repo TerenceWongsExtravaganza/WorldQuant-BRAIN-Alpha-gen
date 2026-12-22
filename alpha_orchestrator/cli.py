@@ -192,6 +192,10 @@ def _build_parser() -> argparse.ArgumentParser:
     volume_parser.add_argument("--min-coverage", type=float, default=0.6)
     volume_parser.add_argument("--seed", type=int, default=0)
     volume_parser.add_argument(
+        "--recheck-correlations", action="store_true",
+        help="only retry correlation checks that timed out (no simulations)",
+    )
+    volume_parser.add_argument(
         "--dry-run", action="store_true",
         help="compile and count the queue without signing in to BRAIN",
     )
@@ -532,6 +536,9 @@ def _run_volume(args: argparse.Namespace) -> int:
                 valid += 1
         print(f"Fields: {len(runner.fields)}; templates: {len(templates)}")
         print(f"Expressions that compile: {valid}")
+        return 0
+    if args.recheck_correlations:
+        print(json.dumps(runner.recheck_pending_correlations(), indent=2))
         return 0
     summary = runner.run()
     print(json.dumps({k: summary[k] for k in (

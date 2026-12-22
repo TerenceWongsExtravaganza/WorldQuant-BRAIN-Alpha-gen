@@ -223,6 +223,27 @@ class VolumeRunnerTests(unittest.TestCase):
                 [],
             )
 
+    def test_timed_out_correlation_is_rechecked_once(self):
+        fake, calls = _fake_ace(lambda expression: 1.0)
+        row = {
+            "alpha_id": "abc", "plan_key": "rank(x)|INDUSTRY|0",
+            "passed_gates": False, "failed_checks": [],
+            "correlation": {"PROD_CORRELATION": {"result": "PENDING", "value": None}},
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            runner.output_dir.mkdir(parents=True, exist_ok=True)
+            runner.results_path.write_text(json.dumps(row) + "\n")
+            self.assertEqual(
+                runner.recheck_pending_correlations(), {"rechecked": 1, "passed": 1}
+            )
+            self.assertEqual(
+                runner.recheck_pending_correlations(), {"rechecked": 0, "passed": 0}
+            )
+            self.assertIn("abc", runner.passing_path.read_text())
+
     def test_mostly_empty_wave_stops_without_marking_anything_done(self):
         fake, calls = _fake_ace(lambda expression: 0.5)
         fake.simulate_alpha_list_multi = lambda session, payloads, **kwargs: [
