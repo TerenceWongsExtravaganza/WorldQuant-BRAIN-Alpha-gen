@@ -12,7 +12,9 @@ from alpha_orchestrator.doctor import readiness, render, run_checks
 
 class DoctorTests(unittest.TestCase):
     def _checks(self, env: dict[str, str], *, operators=83, fields=100):
-        with patch.dict(os.environ, env, clear=True):
+        # Windows finds the home folder through USERPROFILE.
+        home = {"HOME": os.getcwd(), "USERPROFILE": os.getcwd()}
+        with patch.dict(os.environ, {**home, **env}, clear=True):
             return run_checks(
                 env_loaded=True,
                 count_operators=lambda: operators,
@@ -63,6 +65,13 @@ class DoctorTests(unittest.TestCase):
 
 
 class DelegatedCommandTests(unittest.TestCase):
+    def setUp(self):
+        # Loading a developer's real .env would leak its settings (Telegram,
+        # Supabase, archive folder) into every test that runs afterwards.
+        patcher = patch("alpha_orchestrator.cli.load_dotenv", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_utility_commands_forward_remaining_arguments(self):
         received = []
         fake = types.ModuleType("dataset_fields")

@@ -78,7 +78,8 @@ class SessionPersistenceTests(unittest.TestCase):
             self.assertEqual(saved_path, session_file)
             self.assertTrue(loaded)
             self.assertEqual(restored.cookies.get("t"), "session-token")
-            self.assertEqual(stat.S_IMODE(session_file.stat().st_mode), 0o600)
+            if os.name != "nt":  # Windows has no owner-only mode bits.
+                self.assertEqual(stat.S_IMODE(session_file.stat().st_mode), 0o600)
 
     def test_start_session_reuses_valid_saved_session(self):
         session = requests.Session()
