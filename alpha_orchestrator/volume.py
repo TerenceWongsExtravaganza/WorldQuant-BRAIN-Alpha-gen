@@ -601,6 +601,45 @@ class VolumeRunner:
         keys = {row.get("plan_key") or "" for row in rows}
         return keys, sum(float(row.get("attempts", 1)) for row in rows)
 
+    @staticmethod
+    def _alpha_key(plan_key: str) -> str:
+        """The plan key with equivalent spellings of the expression merged."""
+
+        text, separator, rest = plan_key.partition("|")
+        return _canonical(text) + separator + rest
+
+    def _earlier_keys(self) -> set[str]:
+        """Alphas simulated by other runs saved beside this one.
+
+        Only runs of the same region, universe and delay count, so a new
+        output folder never spends its budget repeating an older run.
+        """
+
+        mine = self.settings.config
+        keys: set[str] = set()
+        for path in self.output_dir.resolve().parent.glob("*/*.jsonl"):
+            if path.parent == self.output_dir.resolve() or not (
+                path.name == "results.jsonl" or path.name.startswith("recovered")
+            ):
+                continue
+            with path.open(encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        row = json.loads(line)
+                        config = BrainConfig.model_validate(row.get("settings") or {})
+                    except (ValueError, AttributeError):
+                        continue
+                    if (config.region, config.universe, config.delay) != (
+                        mine.region, mine.universe, mine.delay
+                    ):
+                        continue
+                    key = row.get("plan_key")
+                    if not key and row.get("expression"):
+                        key = self.plan_key(row["expression"], config)
+                    if key:
+                        keys.add(self._alpha_key(key))
+        return keys
+
     def _pending_followups(
         self, done: set[str]
     ) -> list[tuple[str, BrainConfig, str, int]]:
@@ -684,9 +723,13 @@ class VolumeRunner:
         return f"{text}|{settings.neutralization}|{settings.decay}"
 
     def queue(self, done: set[str]) -> Iterator[tuple[str, BrainConfig]]:
+        earlier = self._earlier_keys()
+        if earlier:
+            self.log(f"Skipping {len(earlier)} alphas simulated by earlier runs")
         for text in self.expressions():
             for variant in self.settings_variants():
-                if self.plan_key(text, variant) not in done:
+                key = self.plan_key(text, variant)
+                if key not in done and self._alpha_key(key) not in earlier:
                     yield text, variant
 
     # -- running --------------------------------------------------------

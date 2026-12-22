@@ -1,13 +1,10 @@
 [
-  "rank(ts_zscore(subtract({x}, {y}), {d}))",
   "group_rank(ts_rank(divide({x}, {y}), {d}), {g})",
   "group_neutralize(ts_zscore(divide({x}, {y}), {d}), {g})",
   "rank(ts_corr({x}, {y}, {d}))",
   "group_rank(ts_corr({x}, {y}, {d}), {g})",
   "group_rank(ts_corr(rank({x}), rank({y}), {d}), {g})",
-  "group_neutralize(ts_regression({x}, {y}, {d}), {g})",
   "group_rank(ts_regression(rank({x}), rank({y}), {d}), {g})",
-  "group_rank(ts_mean(subtract(rank({x}), rank({y})), {d}), {g})",
   "group_rank(ts_delta(subtract(rank({x}), rank({y})), {d}), {g})",
   "group_neutralize(multiply(ts_rank({x}, {d}), ts_rank({y}, {d})), {g})",
   "trade_when(greater(abs(ts_zscore({y}, 20)), 1), group_rank(ts_zscore({x}, {d}), {g}), -1)",

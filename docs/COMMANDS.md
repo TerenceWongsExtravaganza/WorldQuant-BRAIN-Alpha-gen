@@ -229,6 +229,8 @@ python run_alpha_research.py volume --max-simulations 500 \
   `--refresh-fields` the first time so the cached fields carry the tag.
 - To stop without losing simulations in flight, create an empty file named
   `STOP` in the output folder. Delete it before resuming.
+- A new output folder skips alphas already simulated by other runs saved
+  beside it for the same region, universe and delay.
 - `templates/two_field.json` is a ready-made, mostly two-field set for
   `--templates`.
 - Artefact guards: before a correlation check, an alpha is rejected if it

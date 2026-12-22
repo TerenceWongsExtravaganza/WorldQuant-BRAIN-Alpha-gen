@@ -289,6 +289,23 @@ class VolumeRunnerTests(unittest.TestCase):
             ]
             self.assertEqual(len(keys), len(set(keys)))
 
+    def test_a_new_run_skips_what_earlier_runs_simulated(self):
+        fake, _ = _fake_ace(lambda expression: 0.2)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            def keys(name):
+                path = Path(tmp) / name / "results.jsonl"
+                return {
+                    json.loads(line)["plan_key"]
+                    for line in path.read_text().splitlines()
+                }
+
+            self._runner(Path(tmp) / "a", 10, ["rank({x})"]).run()
+            self._runner(Path(tmp) / "b", 5, ["rank({x})"]).run()
+            self.assertEqual(len(keys("b")), 5)
+            self.assertFalse(keys("a") & keys("b"))
+
     def test_followups_flip_negatives_vary_near_misses_and_skip_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             runner = self._runner(tmp, 10, ["rank({x})"])
