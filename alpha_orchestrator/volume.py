@@ -727,6 +727,11 @@ class VolumeRunner:
             while True:
                 # Launch a wave when nothing is simulating right now.
                 simulating = any(not event.is_set() for _, event, _ in in_flight.values())
+                if not stopping and (self.output_dir / "STOP").exists():
+                    # Finish what is in flight, send nothing new.
+                    self.log("STOP file found: finishing the waves in flight")
+                    stats["stopped"] = "STOP file"
+                    stopping = True
                 if not stopping and not simulating:
                     room = int(min(wave_size, limit - used - reserved))
                     wave = next_wave(room) if room > 0 else []

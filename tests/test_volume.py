@@ -439,6 +439,16 @@ class VolumeRunnerTests(unittest.TestCase):
             ):
                 self.assertFalse(poll(session, Response())["completed"])
 
+    def test_stop_file_sends_nothing_new(self):
+        fake, calls = _fake_ace(lambda expression: 0.2)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            (Path(tmp) / "STOP").touch()
+            summary = self._runner(tmp, 40, ["rank({x})"]).run()
+        self.assertEqual(calls["multi"], 0)
+        self.assertEqual(summary["this_run"]["stopped"], "STOP file")
+
     def test_missing_pnl_never_passes(self):
         fake, calls = _fake_ace(lambda expression: 1.0)
 
