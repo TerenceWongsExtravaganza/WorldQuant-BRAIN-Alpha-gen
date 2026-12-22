@@ -189,7 +189,8 @@ NON_SIGNAL_FIELD = re.compile(
     r"|currency[_ ](?:code|type)|integer code|\bidentifier\b"
     r"|(?:^|_)date(?:_utc)?(?:\s|$)|\bthe (?:utc )?date marking"
     r"|forecast_actual_(?:\w+_)?(?:flag|indicator)"
-    r"|flag indicating whether the value is",
+    r"|flag indicating whether the value is"
+    r"|\b1 ?= ?yes\b|\b0 ?= ?no\b",
     re.IGNORECASE,
 )
 

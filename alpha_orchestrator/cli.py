@@ -531,7 +531,8 @@ def _run_volume(args: argparse.Namespace) -> int:
         f"{config.region.lower()}_{config.universe.lower()}_d{config.delay}"
     )
     catalog = CatalogService()
-    if not args.dry_run:
+    # A dry run stays offline unless a refresh was asked for.
+    if not args.dry_run or args.refresh_fields:
         catalog.session = _session(False)
         wanted = set(args.datasets)
         if args.refresh_fields and not wanted:

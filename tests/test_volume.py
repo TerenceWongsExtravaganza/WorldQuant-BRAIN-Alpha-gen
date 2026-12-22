@@ -475,6 +475,9 @@ class VolumeRunnerTests(unittest.TestCase):
         for text in (
             "eps_original_currency_fast_d1 Currency code for the original currency",
             "currency_type_eps_annual12 Integer code for the report currency",
+            "estimate_currency_code_9 Integer currency code, decode via currency table",
+            "forecast_actual_flag_3 0 backfilled, 1 forecast, 2 actual",
+            "anl83_ceoattendence CEO attended the call (1=yes, 0=no)",
             "reporting_period_end_date_utc The UTC date marking the end",
             "forecast_actual_flag_ebit_annual12 Provenance/status flag",
         ):
