@@ -15,6 +15,9 @@ signatures, scopes, descriptions, access levels, and intended use as Markdown:
 
 ACE will read the usual BRAIN credential environment variables or prompt for
 credentials locally. The default output is `brain_operators_reference.md`.
+`python run_alpha_research.py operators --output docs/OPERATORS.md` then
+rewrites the [table of operator inputs and outputs](OPERATORS.md), which the
+compiler enforces before sending anything to BRAIN.
 Choose another path with:
 
     python run_alpha_research.py refresh-operators --output docs/operators.md
@@ -56,6 +59,7 @@ Refresh changing descriptions and metrics explicitly:
     python run_alpha_research.py search fields "negative news sentiment"
 
     python run_alpha_research.py search operators "rolling zscore"
+    python run_alpha_research.py operators
 
 ## Plan without contacting BRAIN
 

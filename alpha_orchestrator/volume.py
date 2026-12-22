@@ -36,6 +36,7 @@ from .models import (
     SimulationOutcome,
     SimulationPolicy,
 )
+from .operator_spec import operator_spec
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +81,22 @@ DEFAULT_GROUPS: tuple[str, ...] = ("industry", "subindustry")
 LOW_TURNOVER_WINDOWS: tuple[int, ...] = (60, 120, 250)
 
 _TOKEN = re.compile(
-    r"\s*(?:(?P<number>-?\d+(?:\.\d+)?)|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<sym>[(),=]))"
+    r"\s*(?:(?P<number>-?\d+(?:\.\d+)?)|(?P<text>\x22[^\x22]*\x22)|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<sym>[(),=]))"
 )
+
+# Distribution names BRAIN writes without quotes: quantile(x, driver=gaussian).
+_BARE_WORDS = {"gaussian", "cauchy", "uniform"}
+
+
+def _literal(default: str) -> ExpressionNode:
+    text = default.strip('"')
+    if text in {"true", "false"}:
+        return ExpressionNode(kind="literal", literal=text == "true")
+    if re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+        return ExpressionNode(
+            kind="literal", literal=float(text) if "." in text else int(text)
+        )
+    return ExpressionNode(kind="literal", literal=text)
 
 
 def parse_expression(text: str, compiler: FastExprCompiler) -> ExpressionNode:
@@ -127,8 +142,12 @@ def parse_expression(text: str, compiler: FastExprCompiler) -> ExpressionNode:
             number = float(value)
             literal = int(number) if number.is_integer() and "." not in value else number
             return ExpressionNode(kind="literal", literal=literal)
+        if kind == "text":
+            return ExpressionNode(kind="literal", literal=value.strip('"'))
         if kind != "name":
             raise ExpressionValidationError(f"unexpected {value!r} in {text!r}")
+        if value in _BARE_WORDS:
+            return ExpressionNode(kind="literal", literal=value)
         if value in {"true", "false"}:
             return ExpressionNode(kind="literal", literal=value == "true")
         nxt = peek()
@@ -153,25 +172,36 @@ def parse_expression(text: str, compiler: FastExprCompiler) -> ExpressionNode:
             if peek() is not None and peek()[1] == ",":
                 take(",")
         take(")")
-        arguments = positional
+        arguments = list(positional)
         if keywords:
             operator = compiler.operator_map.get(value)
-            parameters = (
-                compiler._signature_parameters(operator) if operator else None
-            ) or []
-            names = [part.split("=", 1)[0].strip() for part in parameters]
-            arguments = list(positional)
-            for name, argument in keywords.items():
+            spec = operator_spec(operator) if operator else None
+            parameters = list(spec.parameters) if spec else []
+            names = [parameter.name for parameter in parameters]
+            for name in keywords:
                 if name not in names:
                     raise ExpressionValidationError(
                         f"{value} has no option {name!r}"
                     )
-                slot = names.index(name)
-                if slot != len(arguments):
-                    raise ExpressionValidationError(
-                        f"{value}: option {name!r} cannot skip earlier arguments"
-                    )
+            first = len(positional)
+            if spec is not None and spec.variadic:
+                first = spec.required_count
+            last = max(names.index(name) for name in keywords)
+            for parameter in parameters[first : last + 1]:
+                argument = keywords.pop(parameter.name, None)
+                if argument is None:
+                    if parameter.default is None:
+                        raise ExpressionValidationError(
+                            f"{value}: {parameter.name!r} is missing"
+                        )
+                    # The compiler takes arguments by position, so an option
+                    # that was skipped is written out with its default.
+                    argument = _literal(parameter.default)
                 arguments.append(argument)
+            if keywords:
+                raise ExpressionValidationError(
+                    f"{value}: {', '.join(keywords)} given twice"
+                )
         return ExpressionNode(kind="operator", operator=value, arguments=arguments)
 
     result = node()

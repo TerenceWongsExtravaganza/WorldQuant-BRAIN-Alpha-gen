@@ -50,6 +50,7 @@ from .models import (
     structural_settings_signature,
 )
 from .repository import ResearchRepository
+from .operator_spec import describe_operator
 from .progress import (
     LiveResearchProgressReporter,
     ResearchProgressNotifier,
@@ -1172,7 +1173,10 @@ class AlphaResearchPlanner:
             categories: list[str],
             limit: int = 20,
         ) -> str:
-            """Search exact account-enabled REGULAR FASTEXPR operators."""
+            """Search exact account-enabled REGULAR FASTEXPR operators.
+
+            ``signature`` gives the kind of every input and of the output.
+            """
 
             bounded_limit = min(max(limit, 1), 40)
             normalized_categories = sorted(set(categories or []))
@@ -1185,7 +1189,7 @@ class AlphaResearchPlanner:
                 },
                 limit=limits.max_operator_searches,
                 loader=lambda: [
-                    record.model_dump(mode="json")
+                    describe_operator(record)
                     for record in catalog.search_operators(
                         query,
                         scope="REGULAR",
@@ -1368,7 +1372,10 @@ Return a ResearchProposal. Build every expression as an ExpressionNode tree:
 
 VECTOR fields must first be wrapped by an available vec_* operator. Use only
 REGULAR-scope operators returned by search_operators. MATRIX fields are already
-scalar matrices and must not be wrapped in vec_* operators. Check every
+scalar matrices and must not be wrapped in vec_* operators. Follow each
+operator's signature exactly: give arguments in its order, whole numbers for
+window, a group (never a number) for group, and constants for number, flag and
+text options. To set a later option, also give the ones before it. Check every
 retrieved field's exact type before building its expression. Prefer
 economically distinct candidates rather than parameter sweeps. Keep expression
 depth modest. Each candidate must explain its rationale. Leave hypothesis_id

@@ -16,6 +16,7 @@ from .models import (
     OperatorRecord,
     SimulationPolicy,
 )
+from .operator_spec import OperatorSpec, Parameter, operator_spec
 
 
 BUILTIN_FIELDS = {
@@ -32,6 +33,8 @@ SCALAR_IDENTITY_VECTOR_REDUCERS = {
     "vec_min",
     "vec_sum",
 }
+# Arithmetic and selection on groups still give a group.
+GROUP_PRESERVING = {"add", "subtract", "multiply", "if_else"}
 
 
 class ExpressionValidationError(ValueError):
@@ -251,34 +254,19 @@ class FastExprCompiler:
             )
 
         children = [self._compile_node(child, candidate) for child in node.arguments]
-        self._validate_argument_count(operator, len(children))
-        self._validate_argument_kinds(operator, node.arguments)
-        if operator_name.startswith("vec_"):
-            if not children or children[0].value_type != "VECTOR":
-                raise ExpressionValidationError(
-                    f"{operator_name} requires a VECTOR as its first argument"
-                )
-            output_type = "MATRIX"
-        else:
-            vector_arguments = [
-                child.text for child in children if child.value_type == "VECTOR"
-            ]
-            if vector_arguments:
-                raise ExpressionValidationError(
-                    f"{operator_name} cannot consume raw VECTOR fields: "
-                    + ", ".join(vector_arguments)
-                )
-            output_type = "MATRIX"
-
-        names = self._keyword_parameter_names(operator)
-        rendered = [
-            (
-                f"{names[index]}={child.text}"
-                if index < len(names) and names[index]
-                else child.text
+        slots = self._match_arguments(operator, node.arguments, children)
+        rendered = []
+        for slot, argument, child in zip(slots, node.arguments, children):
+            text = child.text if slot is None else self._render(slot, argument, child)
+            rendered.append(
+                f"{slot.name}={text}" if slot is not None and slot.keyword else text
             )
-            for index, child in enumerate(children)
-        ]
+        spec = operator_spec(operator)
+        output_type = spec.output if spec else "MATRIX"
+        if operator_name in GROUP_PRESERVING and any(
+            child.value_type == "GROUP" for child in children
+        ):
+            output_type = "GROUP"
         text = f"{operator_name}({', '.join(rendered)})"
         return _NodeResult(
             text=text,
@@ -292,117 +280,149 @@ class FastExprCompiler:
         )
 
     @staticmethod
-    def _signature_parameters(operator: OperatorRecord) -> list[str] | None:
-        if not operator.definitions:
-            return None
-        match = re.search(
-            rf"\b{re.escape(operator.name)}\s*\((.*?)\)",
-            operator.definitions[0],
-        )
-        if not match:
-            return None
-        return [part.strip() for part in match.group(1).split(",") if part.strip()]
-
-    @classmethod
-    def _keyword_parameter_names(cls, operator: OperatorRecord) -> list[str | None]:
-        """Name of each parameter BRAIN expects as ``name=value``, else None.
-
-        BRAIN rejects optional parameters passed positionally, for example
-        ``winsorize(x, 4)``; it needs ``winsorize(x, std=4)``.
-        """
-
-        parameters = cls._signature_parameters(operator)
-        if not parameters or any(".." in part for part in parameters):
-            return []
-        names: list[str | None] = []
-        for part in parameters:
-            if "=" in part:
-                name = part.split("=", 1)[0].strip()
-                names.append(name if SAFE_IDENTIFIER.fullmatch(name) else None)
-            else:
-                names.append(None)
-        return names
-
-    @classmethod
-    def _validate_argument_kinds(
-        cls,
+    def _match_arguments(
         operator: OperatorRecord,
         arguments: list[ExpressionNode],
-    ) -> None:
-        """Reject arguments of the wrong kind before BRAIN sees them.
+        children: list[_NodeResult],
+    ) -> list[Parameter | None]:
+        """Pair each argument with its parameter, rejecting wrong ones.
 
-        Window lengths such as ``d`` and every named option must be plain
-        numbers or constants, a data input ``x`` must not be a number (which
-        catches swapped arguments like ``winsorize(4, std=rank(...))``), and
-        a group must not be a number.
+        BRAIN spends a simulation slot on finding these mistakes, so they are
+        caught here using the operator's typed spec.
         """
 
-        parameters = cls._signature_parameters(operator)
-        if not parameters or any(".." in part for part in parameters):
-            return
-        for index, (part, argument) in enumerate(zip(parameters, arguments)):
-            name = part.split("=", 1)[0].strip()
-            is_literal = argument.kind == "literal"
-            is_number = is_literal and isinstance(
-                argument.literal, (int, float)
-            ) and not isinstance(argument.literal, bool)
-            if "=" in part and not is_literal:
+        name = operator.name
+        spec = operator_spec(operator)
+        if spec is None:
+            if not arguments:
+                raise ExpressionValidationError(f"operator {name!r} requires arguments")
+            slots: list[Parameter | None] = [None] * len(arguments)
+        else:
+            slots = _assign_slots(spec, arguments)
+        raw_vectors = [
+            child.text
+            for slot, child in zip(slots, children)
+            if child.value_type == "VECTOR"
+            and (slot is None or slot.kind != "vector")
+        ]
+        if raw_vectors:
+            raise ExpressionValidationError(
+                f"{name} cannot consume raw VECTOR fields: " + ", ".join(raw_vectors)
+            )
+        for index, (slot, argument, child) in enumerate(
+            zip(slots, arguments, children)
+        ):
+            if slot is None:
+                continue
+            problem = _argument_problem(operator, slot, index, argument, child)
+            if problem:
                 raise ExpressionValidationError(
-                    f"{operator.name}: option {name!r} must be a constant, "
-                    "not an expression"
+                    f"{name}: {problem}. Expected {spec.signature}"
                 )
-            if name in {"d", "k"} and not is_number:
-                raise ExpressionValidationError(
-                    f"{operator.name}: {name!r} (argument {index + 1}) must "
-                    "be a number such as a window length"
-                )
-            if (
-                index == 0
-                and name == "x"
-                and is_number
-                and (operator.category or "").lower() != "arithmetic"
-            ):
-                raise ExpressionValidationError(
-                    f"{operator.name}: the first argument must be data or an "
-                    f"expression, not the number {argument.literal!r}; check "
-                    "the argument order"
-                )
-            if name == "group" and is_number:
-                raise ExpressionValidationError(
-                    f"{operator.name}: 'group' must be a group such as "
-                    "subindustry, not a number"
-                )
+        return slots
 
     @staticmethod
-    def _validate_argument_count(operator: OperatorRecord, actual: int) -> None:
-        if not operator.definitions:
-            if actual == 0:
-                raise ExpressionValidationError(
-                    f"operator {operator.name!r} requires arguments"
-                )
-            return
-        definition = operator.definitions[0]
-        match = re.search(rf"\b{re.escape(operator.name)}\s*\((.*?)\)", definition)
-        if not match:
-            return
-        raw_parameters = [part.strip() for part in match.group(1).split(",")]
-        raw_parameters = [part for part in raw_parameters if part]
-        # Signatures mark repeatable inputs with "..." or "..", sometimes
-        # without a comma ("min(x, y ..)"), so "y .." still counts as an input.
-        variadic = any(".." in part for part in raw_parameters)
-        required = sum(
-            1
-            for part in raw_parameters
-            if "=" not in part and part.replace(".", "").strip()
+    def _render(slot: Parameter, argument: ExpressionNode, child: _NodeResult) -> str:
+        if slot.kind == "flag":
+            return str(argument.literal).lower()
+        if slot.kind == "window":
+            return str(int(argument.literal))
+        if slot.kind == "text" and not slot.quoted:
+            return str(argument.literal)
+        return child.text
+
+
+def _is_number(argument: ExpressionNode) -> bool:
+    return (
+        argument.kind == "literal"
+        and isinstance(argument.literal, (int, float))
+        and not isinstance(argument.literal, bool)
+    )
+
+
+def _is_flag(argument: ExpressionNode) -> bool:
+    return argument.kind == "literal" and str(argument.literal).lower() in {
+        "true",
+        "false",
+    }
+
+
+def _assign_slots(
+    spec: OperatorSpec, arguments: list[ExpressionNode]
+) -> list[Parameter]:
+    actual = len(arguments)
+    required = spec.required_count
+    maximum = None if spec.variadic else len(spec.parameters)
+    if actual < required or (maximum is not None and actual > maximum):
+        expected = (
+            f"at least {required}" if maximum is None else f"{required}..{maximum}"
         )
-        maximum = None if variadic else len(raw_parameters)
-        if actual < required or (maximum is not None and actual > maximum):
-            expected = (
-                f"at least {required}"
-                if maximum is None
-                else f"{required}..{maximum}"
+        raise ExpressionValidationError(
+            f"{spec.name} received {actual} arguments; expected {expected}: "
+            f"{spec.signature}"
+        )
+    if not spec.variadic:
+        return list(spec.parameters[:actual])
+    # Repeated inputs come first; an option such as filter=true closes the list.
+    inputs = [parameter for parameter in spec.parameters if parameter.required]
+    options = [parameter for parameter in spec.parameters if not parameter.required]
+    trailing = options[:1] if options and _is_flag(arguments[-1]) else []
+    data_count = actual - len(trailing)
+    if data_count < required:
+        raise ExpressionValidationError(
+            f"{spec.name} needs at least {required} inputs: {spec.signature}"
+        )
+    return [inputs[min(i, len(inputs) - 1)] for i in range(data_count)] + trailing
+
+
+def _argument_problem(
+    operator: OperatorRecord,
+    slot: Parameter,
+    index: int,
+    argument: ExpressionNode,
+    child: _NodeResult,
+) -> str | None:
+    label = f"{slot.name!r} (argument {index + 1})"
+    category = (operator.category or "").lower()
+    is_literal = argument.kind == "literal"
+    if slot.kind == "vector":
+        if child.value_type != "VECTOR":
+            return f"{operator.name} requires a VECTOR as its first argument"
+    elif slot.kind == "group":
+        if child.value_type != "GROUP":
+            return f"{label} must be a group such as subindustry, not {child.text}"
+    elif slot.kind == "window":
+        if not _is_number(argument) or argument.literal != int(argument.literal):
+            return f"{label} must be a whole number such as a window length"
+        if argument.literal < 1:
+            return f"{label} must be 1 or more"
+    elif slot.kind == "number":
+        if not is_literal:
+            return f"option {label} must be a constant, not an expression"
+        if not _is_number(argument):
+            return f"option {label} must be a number"
+    elif slot.kind == "flag":
+        if not _is_flag(argument):
+            return f"option {label} must be true or false"
+    elif slot.kind == "text":
+        if not is_literal or not isinstance(argument.literal, str):
+            return f"option {label} must be a fixed word or text"
+        if slot.choices and argument.literal not in slot.choices:
+            return f"option {label} must be one of {', '.join(slot.choices)}"
+    elif slot.kind == "data":
+        if is_literal and isinstance(argument.literal, (bool, str)) and (
+            child.value_type != "GROUP"
+        ):
+            return f"{label} must be data, not {child.text}"
+        if child.value_type == "GROUP" and category not in {"arithmetic", "logical"}:
+            return f"{label} must be data, not the group {child.text}"
+        if (
+            index == 0
+            and _is_number(argument)
+            and category in {"time series", "cross sectional", "transformational"}
+        ):
+            return (
+                f"the first argument must be data or an expression, not the "
+                f"number {argument.literal!r}; check the argument order"
             )
-            raise ExpressionValidationError(
-                f"{operator.name} received {actual} arguments; expected {expected} "
-                f"from {definition!r}"
-            )
+    return None

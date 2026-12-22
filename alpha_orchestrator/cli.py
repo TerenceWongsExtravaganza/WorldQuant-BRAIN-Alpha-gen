@@ -224,6 +224,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     inspect_parser.add_argument("--fields-root", type=Path)
 
+    operators_parser = subparsers.add_parser(
+        "operators", help="show what every operator takes and returns"
+    )
+    operators_parser.add_argument("--output", type=Path)
+
     search_parser = subparsers.add_parser("search", help="search a local catalog")
     search_parser.add_argument("kind", choices=("datasets", "fields", "operators"))
     search_parser.add_argument("query")
@@ -651,6 +656,17 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.command == "operators":
+        from .operator_spec import render_operator_table
+
+        table = render_operator_table(catalog.operators)
+        if args.output:
+            args.output.write_text(table, encoding="utf-8")
+            print(f"Wrote {args.output}")
+        else:
+            print(table)
         return 0
 
     if args.command == "search":
