@@ -54,6 +54,41 @@ class ParseTests(unittest.TestCase):
         with self.assertRaises(ExpressionValidationError):
             parse_expression("rank(close))", compiler)
 
+    def test_pair_templates_use_partners_from_the_same_dataset(self):
+        from alpha_orchestrator.models import FieldRecord
+
+        def make(field_id, dataset):
+            return FieldRecord(
+                id=field_id, type="MATRIX", dataset_id=dataset, dataset_name=dataset,
+                category="c", instrument_type="EQUITY", region="USA",
+                universe="TOP3000", delay=1,
+            )
+
+        fields = [make("a1", "a"), make("a2", "a"), make("b1", "b")]
+        out = expand_templates(["subtract({x}, {y})"], fields)
+        self.assertEqual(sorted(out), ["subtract(a1, a2)", "subtract(a2, a1)"])
+
+    def test_less_crowded_datasets_come_first(self):
+        from alpha_orchestrator.models import FieldRecord
+
+        def make(field_id, dataset):
+            return FieldRecord(
+                id=field_id, type="MATRIX", dataset_id=dataset, dataset_name=dataset,
+                category="c", instrument_type="EQUITY", region="USA",
+                universe="TOP3000", delay=1,
+            )
+
+        fields = [make("busy1", "busy"), make("quiet1", "quiet")]
+        chosen = select_fields(
+            fields, BrainConfig(), max_fields=1, dataset_users={"busy": 9000, "quiet": 3}
+        )
+        self.assertEqual([item.id for item in chosen], ["quiet1"])
+        capped = select_fields(
+            fields, BrainConfig(), dataset_users={"busy": 9000, "quiet": 3},
+            max_dataset_users=100,
+        )
+        self.assertEqual([item.id for item in capped], ["quiet1"])
+
     def test_identifier_fields_are_skipped(self):
         from alpha_orchestrator.models import FieldRecord
 

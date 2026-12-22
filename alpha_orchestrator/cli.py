@@ -189,6 +189,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     volume_parser.add_argument("--decays", nargs="*", type=int, default=None)
     volume_parser.add_argument("--max-fields", type=int, default=200)
+    volume_parser.add_argument(
+        "--max-dataset-users", type=float, default=None,
+        help="skip datasets used by more BRAIN users than this (crowded data)",
+    )
     volume_parser.add_argument("--min-coverage", type=float, default=0.6)
     volume_parser.add_argument("--seed", type=int, default=0)
     volume_parser.add_argument(
@@ -508,6 +512,7 @@ def _run_volume(args: argparse.Namespace) -> int:
         max_fields=args.max_fields,
         min_coverage=args.min_coverage,
         seed=args.seed,
+        max_dataset_users=args.max_dataset_users,
     )
     output_dir = args.output_dir or Path("research_runs") / "volume" / (
         f"{config.region.lower()}_{config.universe.lower()}_d{config.delay}"
@@ -528,6 +533,9 @@ def _run_volume(args: argparse.Namespace) -> int:
         settings=settings,
         output_dir=output_dir,
         policy=policy,
+        dataset_users={
+            dataset.id: dataset.user_count or 0 for dataset in catalog.datasets
+        },
     )
     if args.dry_run:
         valid = 0

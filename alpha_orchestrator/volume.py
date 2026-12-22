@@ -61,7 +61,19 @@ DEFAULT_TEMPLATES: tuple[str, ...] = (
     "ts_decay_linear(group_rank(ts_backfill({x}, lookback=60), {g}), {d})",
     "rank(winsorize(ts_zscore({x}, {d}), std=4))",
     "reverse(group_rank(ts_ir({x}, {d}), {g}))",
+    # Two related fields ({y} is another field from the same dataset):
+    # combinations are much less likely to duplicate existing alphas.
+    "rank(ts_zscore(subtract({x}, {y}), {d}))",
+    "group_rank(ts_rank(divide({x}, {y}), {d}), {g})",
+    "reverse(rank(ts_corr({x}, {y}, {d})))",
+    "group_neutralize(ts_regression({x}, {y}, {d}), {g})",
+    # Conditional: only update the position when the related field moves
+    # unusually, which also cuts turnover.
+    "trade_when(greater(abs(ts_zscore({y}, 20)), 1), group_rank(ts_mean({x}, {d}), {g}), -1)",
+    "trade_when(not_equal(ts_delta({y}, 1), 0), rank(ts_zscore({x}, {d})), -1)",
 )
+# Each field is paired with this many others from its dataset for {y}.
+PARTNERS_PER_FIELD = 3
 DEFAULT_WINDOWS: tuple[int, ...] = (20, 60, 120, 250)
 DEFAULT_GROUPS: tuple[str, ...] = ("industry", "subindustry")
 # Windows for regions where trading costs dominate: slow signals only.
@@ -215,10 +227,19 @@ def select_fields(
     min_coverage: float = 0.6,
     max_fields: int = 200,
     seed: int = 0,
+    dataset_users: Optional[dict[str, float]] = None,
+    max_dataset_users: Optional[float] = None,
 ) -> list[FieldRecord]:
-    """Numeric fields available for exactly this region, universe and delay."""
+    """Numeric fields available for exactly this region, universe and delay.
+
+    Less-crowded data comes first: datasets with fewer BRAIN users, and
+    within a dataset the fields used in fewer alphas, since crowded data
+    mostly rediscovers alphas BRAIN already has (production correlation
+    0.9 to 1.0 in testing).
+    """
 
     allowed = set(dataset_ids or [])
+    users = dataset_users or {}
     eligible = [
         item
         for item in fields
@@ -234,16 +255,25 @@ def select_fields(
         and item.delay == config.delay
         and (not allowed or item.dataset_id in allowed)
         and (item.coverage is None or item.coverage >= min_coverage)
+        and (
+            max_dataset_users is None
+            or users.get(item.dataset_id, 0) <= max_dataset_users
+        )
     ]
     # Take fields round-robin across datasets so every dataset is covered,
     # best-covered first within each; ties are shuffled for variety.
     rng = random.Random(seed)
     rng.shuffle(eligible)
     by_dataset: dict[str, list[FieldRecord]] = {}
-    for item in sorted(eligible, key=lambda item: -(item.coverage or 0)):
+    for item in sorted(
+        eligible, key=lambda item: (item.alpha_count or 0, -(item.coverage or 0))
+    ):
         by_dataset.setdefault(item.dataset_id, []).append(item)
     chosen: list[FieldRecord] = []
-    queues = list(by_dataset.values())
+    queues = [
+        by_dataset[dataset]
+        for dataset in sorted(by_dataset, key=lambda dataset: users.get(dataset, 0))
+    ]
     while queues and len(chosen) < max_fields:
         for queue in list(queues):
             if not queue:
@@ -271,12 +301,28 @@ def expand_templates(
     groups = list(groups)
     expressions: list[str] = []
     seen: set[str] = set()
+    rng = random.Random(seed)
+    by_dataset: dict[str, list[FieldRecord]] = {}
+    for item in field_list:
+        by_dataset.setdefault(item.dataset_id, []).append(item)
+    partners: dict[str, list[str]] = {}
+    for item in field_list:
+        others = [other.id for other in by_dataset[item.dataset_id] if other.id != item.id]
+        rng.shuffle(others)
+        partners[item.id] = others[:PARTNERS_PER_FIELD]
     for template in templates:
         group_options = groups if "{g}" in template else [None]
         window_options = windows if "{d}" in template else [None]
-        for item, window, group in product(field_list, window_options, group_options):
+        pairs = [
+            (item, partner)
+            for item in field_list
+            for partner in (partners[item.id] if "{y}" in template else [None])
+        ]
+        for (item, partner), window, group in product(pairs, window_options, group_options):
             text = template
             text = text.replace("{x}", item.id)
+            if partner is not None:
+                text = text.replace("{y}", partner)
             if window is not None:
                 text = text.replace("{d}", str(window))
             if group is not None:
@@ -298,6 +344,8 @@ class VolumeSettings:
     neutralizations: list[str] = dataclass_field(default_factory=list)
     decays: list[int] = dataclass_field(default_factory=list)
     dataset_ids: list[str] = dataclass_field(default_factory=list)
+    # Skip datasets with more BRAIN users than this (crowded data).
+    max_dataset_users: Optional[float] = None
     max_simulations: int = 500
     max_fields: int = 200
     min_coverage: float = 0.6
@@ -381,6 +429,7 @@ class VolumeRunner:
         policy: SimulationPolicy | None = None,
         thresholds: EvaluationThresholds | None = None,
         log: Callable[[str], None] = print,
+        dataset_users: Optional[dict[str, float]] = None,
     ) -> None:
         self.session = session
         self.compiler = compiler
@@ -396,6 +445,8 @@ class VolumeRunner:
             min_coverage=settings.min_coverage,
             max_fields=settings.max_fields,
             seed=settings.seed,
+            dataset_users=dataset_users,
+            max_dataset_users=settings.max_dataset_users,
         )
         self.results_path = self.output_dir / "results.jsonl"
         self.passing_path = self.output_dir / "passing.jsonl"
