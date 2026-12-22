@@ -726,3 +726,25 @@ class CostAndDirectionTests(unittest.TestCase):
         self.assertIsNone(cost_sensitive_region_note([{"settings": {"region": "USA"}}]))
         note = cost_sensitive_region_note([{"settings": {"region": "CHN"}}])
         self.assertIn("turnover", note)
+
+
+class CorrelationOutageTests(unittest.TestCase):
+    def test_server_errors_become_pending_not_pass(self):
+        import ace_lib
+
+        class Response:
+            status_code = 500
+            headers = {}
+
+            def json(self):
+                raise ValueError("html error page")
+
+        class Session:
+            def get(self, url):
+                return Response()
+
+        with patch.object(ace_lib.time, "sleep"):
+            self_test = ace_lib.check_self_corr_test(Session(), "abc", timeout=5)
+            prod_test = ace_lib.check_prod_corr_test(Session(), "abc", timeout=5)
+        self.assertEqual(self_test.iloc[0]["result"], "PENDING")
+        self.assertEqual(prod_test.iloc[0]["result"], "PENDING")

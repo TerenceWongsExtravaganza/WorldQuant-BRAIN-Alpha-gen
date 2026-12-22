@@ -228,6 +228,7 @@ class VolumeRunnerTests(unittest.TestCase):
         row = {
             "alpha_id": "abc", "plan_key": "rank(x)|INDUSTRY|0",
             "passed_gates": False, "failed_checks": [],
+            "sharpe": 1.6, "fitness": 1.1, "turnover": 0.15,
             "correlation": {"PROD_CORRELATION": {"result": "PENDING", "value": None}},
         }
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
@@ -243,6 +244,16 @@ class VolumeRunnerTests(unittest.TestCase):
                 runner.recheck_pending_correlations(), {"rechecked": 0, "passed": 0}
             )
             self.assertIn("abc", runner.passing_path.read_text())
+
+    def test_recheck_skips_alphas_below_the_bar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            weak = {
+                "alpha_id": "w", "passed_gates": False, "failed_checks": [],
+                "sharpe": 0.8, "fitness": 0.5, "turnover": 0.2,
+                "correlation": {"PROD_CORRELATION": {"result": "PENDING"}},
+            }
+            self.assertFalse(runner.correlation_pending(weak))
 
     def test_mostly_empty_wave_stops_without_marking_anything_done(self):
         fake, calls = _fake_ace(lambda expression: 0.5)

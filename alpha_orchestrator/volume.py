@@ -673,10 +673,23 @@ class VolumeRunner:
 
         return DeterministicEvaluator(self.thresholds).evaluate(outcome).accepted
 
-    @staticmethod
-    def correlation_pending(row: dict[str, Any]) -> bool:
-        """Passed everything else, but a correlation check timed out."""
+    def correlation_pending(self, row: dict[str, Any]) -> bool:
+        """Passed Sharpe, fitness, turnover and every BRAIN check, but a
+        correlation check did not complete."""
 
+        limits = self.thresholds
+        try:
+            sharpe = float(row.get("sharpe"))
+            fitness = float(row.get("fitness"))
+            turnover = float(row.get("turnover"))
+        except (TypeError, ValueError):
+            return False
+        if not (
+            sharpe >= limits.min_sharpe
+            and fitness >= limits.min_fitness
+            and limits.min_turnover <= turnover <= limits.max_turnover
+        ):
+            return False
         correlation = row.get("correlation") or {}
         return (
             not row.get("passed_gates")
@@ -722,9 +735,14 @@ class VolumeRunner:
                     results[name] = {"result": record.get("result"), "value": record.get("value")}
                 except Exception as exc:  # keep going
                     results[name] = {"result": "PENDING", "error": str(exc)}
-            passed = all(
-                str(item.get("result", "")).upper() == "PASS" for item in results.values()
-            )
+            verdicts = {str(item.get("result", "")).upper() for item in results.values()}
+            if not verdicts <= {"PASS", "FAIL"}:
+                # Still no answer (outage, rate limit): leave it for a later
+                # recheck instead of recording it as done.
+                already.discard(alpha_id)
+                self.log(f"Correlation recheck {alpha_id}: no answer yet, will retry later")
+                continue
+            passed = verdicts == {"PASS"}
             update = {**row, "correlation": results, "passed_gates": passed, "rechecked": True}
             with rechecked_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(update, default=str) + "\n")

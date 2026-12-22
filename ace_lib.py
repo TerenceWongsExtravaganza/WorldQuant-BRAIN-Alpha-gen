@@ -837,13 +837,19 @@ def _poll_correlation(s: SingleSession, url: str, timeout: float | None = None):
 
     limit = CORRELATION_TIMEOUT_SECONDS if timeout is None else timeout
     deadline = time.monotonic() + limit
+    server_errors = 0
     while True:
         result = s.get(url)
         retry_after = result.headers.get("Retry-After")
         if result.status_code == 429 and not retry_after:
             retry_after = "5"
+        if result.status_code >= 500 and not retry_after:
+            # BRAIN outages answer 500; back off rather than read an error
+            # page as "no correlation".
+            server_errors += 1
+            retry_after = str(min(2 ** server_errors, 30))
         if not retry_after:
-            return result
+            break
         try:
             wait = max(float(retry_after), 0.5)
         except ValueError:
@@ -851,6 +857,16 @@ def _poll_correlation(s: SingleSession, url: str, timeout: float | None = None):
         if time.monotonic() + wait > deadline:
             raise CorrelationTimeout(f"no answer from {url} within {limit:.0f} seconds")
         time.sleep(wait)
+    # Only a real JSON answer with a records list counts as a result.
+    try:
+        body = result.json()
+    except ValueError:
+        body = None
+    if result.status_code != 200 or not isinstance(body, dict) or "records" not in body:
+        raise CorrelationTimeout(
+            f"unusable answer from {url} (status {result.status_code})"
+        )
+    return result
 
 
 def get_prod_corr(s: SingleSession, alpha_id: str, timeout: float | None = None) -> pd.DataFrame:
@@ -949,10 +965,8 @@ def get_self_corr(s: SingleSession, alpha_id: str, timeout: float | None = None)
     result = _poll_correlation(
         s, brain_api_url + "/alphas/" + alpha_id + "/correlations/self", timeout
     )
-    if result.json().get("records", 0) == 0:
-        logger.warning(f"Failed to get self correlation for alpha_id {alpha_id}. {result.json()}")
-        return pd.DataFrame()
-
+    # An empty records list means no other alphas of yours to compare with:
+    # a genuine pass. Unusable answers were already raised as timeouts.
     records_len = len(result.json()["records"])
     if records_len == 0:
         logger.warning(f"No self correlation for alpha_id {alpha_id}")
