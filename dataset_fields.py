@@ -79,6 +79,11 @@ def _format_number(value: Any) -> str:
         return cleaned
 
 
+def _format_flag(value: Any) -> str:
+    text = str(value).strip().lower()
+    return {"true": "yes", "false": "no"}.get(text, "Not reported")
+
+
 def _format_coverage(value: Any) -> str:
     cleaned = _clean_text(value)
     if not cleaned:
@@ -336,6 +341,7 @@ def render_dataset_fields_markdown(
                 f"- Alphas generated: {_format_number(_first_value(field, 'alphaCount'))}",
                 f"- Coverage: {_format_coverage(_first_value(field, 'coverage'))}",
                 f"- Value score: {_format_number(_first_value(field, 'valueScore'))}",
+                f"- Underutilized: {_format_flag(_first_value(field, 'underutilized'))}",
             ]
         )
 

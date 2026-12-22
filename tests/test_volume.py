@@ -89,6 +89,44 @@ class ParseTests(unittest.TestCase):
         )
         self.assertEqual([item.id for item in capped], ["quiet1"])
 
+    def test_underutilized_only_needs_an_explicit_tag(self):
+        from alpha_orchestrator.models import FieldRecord
+
+        def make(field_id, tag):
+            return FieldRecord(
+                id=field_id, type="MATRIX", dataset_id="d", dataset_name="d",
+                category="c", instrument_type="EQUITY", region="USA",
+                universe="TOP3000", delay=1, underutilized=tag,
+            )
+
+        fields = [make("yes1", True), make("no1", False), make("unknown1", None)]
+        chosen = select_fields(fields, BrainConfig(), underutilized_only=True)
+        self.assertEqual([item.id for item in chosen], ["yes1"])
+
+    def test_underutilized_tag_survives_the_field_cache(self):
+        from alpha_orchestrator.catalog import parse_field_catalog
+        from dataset_fields import render_dataset_fields_markdown
+
+        frame = pd.DataFrame(
+            [
+                {"id": "a", "type": "MATRIX", "underutilized": True},
+                {"id": "b", "type": "MATRIX", "underutilized": False},
+                {"id": "c", "type": "MATRIX"},
+            ]
+        )
+        text = render_dataset_fields_markdown(
+            frame, pd.Series({"id": "d", "name": "D"}), instrument_type="EQUITY",
+            region="USA", universe="TOP3000", delay=1,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "d.md"
+            path.write_text(text, encoding="utf-8")
+            _, fields = parse_field_catalog(path)
+        self.assertEqual(
+            {item.id: item.underutilized for item in fields},
+            {"a": True, "b": False, "c": None},
+        )
+
     def test_identifier_fields_are_skipped(self):
         from alpha_orchestrator.models import FieldRecord
 

@@ -219,6 +219,10 @@ python run_alpha_research.py volume --max-simulations 500 \
   fitness, turnover and every BRAIN check. Decisions go to
   `correlations.jsonl`; passes also go to `passing.jsonl`. An alpha BRAIN
   does not answer for (outage, rate limit) stays queued.
+- `--underutilized-only` uses only fields BRAIN tags underutilized. BRAIN
+  announced on 9 Dec 2026 that simulations using only those fields (plus
+  groupings such as industry) do not count toward the daily limit. Add
+  `--refresh-fields` the first time so the cached fields carry the tag.
 - `templates/two_field.json` is a ready-made, mostly two-field set for
   `--templates`.
 - Artefact guards: before a correlation check, an alpha is rejected if it

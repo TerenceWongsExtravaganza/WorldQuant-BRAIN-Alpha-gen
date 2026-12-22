@@ -201,6 +201,7 @@ def parse_field_catalog(path: Path) -> tuple[DatasetRecord, list[FieldRecord]]:
                 alpha_count=_number(metric("Alphas generated")),
                 coverage=_number(metric("Coverage")),
                 value_score=_number(metric("Value score")),
+                underutilized={"yes": True, "no": False}.get(metric("Underutilized")),
                 source_file=str(path),
             )
         )

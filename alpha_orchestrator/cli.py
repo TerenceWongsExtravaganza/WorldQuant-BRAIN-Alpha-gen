@@ -194,6 +194,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     volume_parser.add_argument("--max-fields", type=int, default=200)
     volume_parser.add_argument(
+        "--underutilized-only", action="store_true",
+        help="use only fields BRAIN tags underutilized (needs --refresh-fields once)",
+    )
+    volume_parser.add_argument(
+        "--refresh-fields", action="store_true",
+        help="re-download every dataset used, to update usage counts and tags",
+    )
+    volume_parser.add_argument(
         "--max-dataset-users", type=float, default=None,
         help="skip datasets used by more BRAIN users than this (crowded data)",
     )
@@ -517,6 +525,7 @@ def _run_volume(args: argparse.Namespace) -> int:
         min_coverage=args.min_coverage,
         seed=args.seed,
         max_dataset_users=args.max_dataset_users,
+        underutilized_only=args.underutilized_only,
     )
     output_dir = args.output_dir or Path("research_runs") / "volume" / (
         f"{config.region.lower()}_{config.universe.lower()}_d{config.delay}"
@@ -524,8 +533,18 @@ def _run_volume(args: argparse.Namespace) -> int:
     catalog = CatalogService()
     if not args.dry_run:
         catalog.session = _session(False)
-        for dataset_id in args.datasets:
-            catalog.ensure_dataset_fields(dataset_id, config)
+        wanted = set(args.datasets)
+        if args.refresh_fields and not wanted:
+            wanted = {
+                item.dataset_id
+                for item in catalog.fields
+                if (item.instrument_type, item.region, item.universe, item.delay)
+                == (config.instrument_type, config.region, config.universe, config.delay)
+            }
+        for dataset_id in sorted(wanted):
+            catalog.ensure_dataset_fields(
+                dataset_id, config, force=args.refresh_fields
+            )
     policy = SimulationPolicy.from_env()
     if args.batch_size != policy.max_multi_simulation_size:
         policy = SimulationPolicy.model_construct(
@@ -545,6 +564,12 @@ def _run_volume(args: argparse.Namespace) -> int:
             dataset.id: dataset.user_count or 0 for dataset in catalog.datasets
         },
     )
+    if not runner.fields:
+        print(
+            "No fields match. With --underutilized-only, run once with "
+            "--refresh-fields so the cached fields carry BRAIN's tag."
+        )
+        return 1
     if args.dry_run:
         valid = 0
         for text, variant in runner.queue(set()):

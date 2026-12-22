@@ -234,6 +234,7 @@ def select_fields(
     seed: int = 0,
     dataset_users: Optional[dict[str, float]] = None,
     max_dataset_users: Optional[float] = None,
+    underutilized_only: bool = False,
 ) -> list[FieldRecord]:
     """Numeric fields available for exactly this region, universe and delay.
 
@@ -260,6 +261,7 @@ def select_fields(
         and item.delay == config.delay
         and (not allowed or item.dataset_id in allowed)
         and (item.coverage is None or item.coverage >= min_coverage)
+        and (not underutilized_only or item.underutilized is True)
         and (
             max_dataset_users is None
             or users.get(item.dataset_id, 0) <= max_dataset_users
@@ -351,6 +353,9 @@ class VolumeSettings:
     dataset_ids: list[str] = dataclass_field(default_factory=list)
     # Skip datasets with more BRAIN users than this (crowded data).
     max_dataset_users: Optional[float] = None
+    # Only fields BRAIN tags underutilized (announced 9 Dec 2026 as not
+    # counting toward the daily simulation limit).
+    underutilized_only: bool = False
     max_simulations: int = 500
     max_fields: int = 200
     min_coverage: float = 0.6
@@ -453,6 +458,7 @@ class VolumeRunner:
             seed=settings.seed,
             dataset_users=dataset_users,
             max_dataset_users=settings.max_dataset_users,
+            underutilized_only=settings.underutilized_only,
         )
         self.results_path = self.output_dir / "results.jsonl"
         self.passing_path = self.output_dir / "passing.jsonl"

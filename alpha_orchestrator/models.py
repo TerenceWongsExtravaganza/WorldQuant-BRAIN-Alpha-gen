@@ -424,6 +424,8 @@ class FieldRecord(BaseModel):
     alpha_count: Optional[float] = None
     coverage: Optional[float] = None
     value_score: Optional[float] = None
+    # BRAIN's own per-field tag; None when the cached file predates it.
+    underutilized: Optional[bool] = None
     source_file: str = ""
 
 
