@@ -292,6 +292,58 @@ def select_fields(
     return chosen
 
 
+# Swapping the first two inputs of these changes nothing.
+_SYMMETRIC_OPERATORS = {"ts_corr", "ts_covariance", "multiply", "add", "max", "min"}
+# These turn a negated input into a negated output (up to a constant).
+_SIGN_PRESERVING_OPERATORS = {
+    "rank", "zscore", "winsorize", "reverse", "ts_mean", "ts_delta", "ts_zscore",
+    "ts_rank", "ts_av_diff", "ts_decay_linear", "group_rank", "group_zscore",
+    "group_neutralize",
+}
+
+
+def _canonical(text: str) -> str:
+    """The expression with the inputs of symmetric operators in a fixed order."""
+
+    text = text.strip()
+    if not text.endswith(")") or "(" not in text:
+        return text
+    name, body = text[:-1].split("(", 1)
+    arguments, depth, current = [], 0, ""
+    for character in body:
+        depth += (character == "(") - (character == ")")
+        if character == "," and depth == 0:
+            arguments.append(current)
+            current = ""
+        else:
+            current += character
+    arguments = [_canonical(item) for item in [*arguments, current]]
+    if name.strip() in _SYMMETRIC_OPERATORS:
+        arguments[:2] = sorted(arguments[:2])
+    return f"{name.strip()}({', '.join(arguments)})"
+
+
+def _swap_is_redundant(template: str, *, sign_mirrors: bool = True) -> bool:
+    """True when exchanging {x} and {y} gives the same alpha again.
+
+    Either the template is symmetric (a correlation), or it is a difference
+    whose swap only flips the sign, which strong negatives get retested for
+    anyway. ``sign_mirrors`` is False where costs make both signs differ.
+    """
+
+    swapped = template.replace("{x}", "{t}").replace("{y}", "{x}").replace("{t}", "{y}")
+    if _canonical(template) == _canonical(swapped):
+        return True
+    operators = re.findall(r"(\w+)\(", template)
+    if not sign_mirrors or operators.count("subtract") != 1:
+        return False
+    if not set(operators) <= _SIGN_PRESERVING_OPERATORS | {"subtract"}:
+        return False
+    inner = re.search(r"subtract\((.*)", template)
+    pair = re.sub(r"[{}]", "", inner.group(1)) if inner else ""
+    return bool(re.match(r"(?:x, y|rank\(x\), rank\(y\))\)", pair))
+
+
 def expand_templates(
     templates: Iterable[str],
     fields: Iterable[FieldRecord],
@@ -299,6 +351,7 @@ def expand_templates(
     windows: Iterable[int] = DEFAULT_WINDOWS,
     groups: Iterable[str] = DEFAULT_GROUPS,
     seed: int = 0,
+    sign_mirrors: bool = True,
 ) -> list[str]:
     """Every distinct expression the templates produce, in a mixed order."""
 
@@ -325,6 +378,11 @@ def expand_templates(
             for item in field_list
             for partner in (partners[item.id] if "{y}" in template else [None])
         ]
+        if "{y}" in template and _swap_is_redundant(template, sign_mirrors=sign_mirrors):
+            unordered: dict[frozenset[str], tuple[FieldRecord, str]] = {}
+            for item, partner in pairs:
+                unordered.setdefault(frozenset((item.id, partner)), (item, partner))
+            pairs = list(unordered.values())
         for (item, partner), window, group in product(pairs, window_options, group_options):
             text = template
             text = text.replace("{x}", item.id)
@@ -490,6 +548,9 @@ class VolumeRunner:
             windows=windows,
             groups=self.settings.groups,
             seed=self.settings.seed,
+            sign_mirrors=(
+                self.settings.config.region.upper() not in COST_SENSITIVE_REGIONS
+            ),
         )
 
     def _rows(self) -> list[dict[str, Any]]:

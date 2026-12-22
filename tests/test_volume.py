@@ -66,7 +66,32 @@ class ParseTests(unittest.TestCase):
 
         fields = [make("a1", "a"), make("a2", "a"), make("b1", "b")]
         out = expand_templates(["subtract({x}, {y})"], fields)
-        self.assertEqual(sorted(out), ["subtract(a1, a2)", "subtract(a2, a1)"])
+        self.assertEqual(len(out), 1)  # the swap only flips the sign
+        self.assertEqual(
+            sorted(expand_templates(["divide({x}, {y})"], fields)),
+            ["divide(a1, a2)", "divide(a2, a1)"],
+        )
+        self.assertEqual(
+            len(expand_templates(["subtract({x}, {y})"], fields, sign_mirrors=False)), 2
+        )
+
+    def test_swapped_pairs_are_dropped_only_when_equivalent(self):
+        from alpha_orchestrator.volume import _swap_is_redundant
+
+        for template in (
+            "group_rank(ts_corr(rank({x}), rank({y}), {d}), {g})",
+            "group_neutralize(multiply(ts_rank({x}, {d}), ts_rank({y}, {d})), {g})",
+            "group_rank(ts_mean(subtract(rank({x}), rank({y})), {d}), {g})",
+        ):
+            self.assertTrue(_swap_is_redundant(template), template)
+        for template in (
+            "group_neutralize(ts_regression({x}, {y}, {d}), {g})",
+            "rank(ts_zscore(divide({x}, {y}), {d}))",
+            "rank(abs(subtract({x}, {y})))",
+            "rank(subtract(ts_mean({x}, 5), {y}))",
+            "trade_when(greater({y}, 0), rank({x}), -1)",
+        ):
+            self.assertFalse(_swap_is_redundant(template), template)
 
     def test_less_crowded_datasets_come_first(self):
         from alpha_orchestrator.models import FieldRecord
