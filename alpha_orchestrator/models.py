@@ -516,6 +516,11 @@ class EvaluationThresholds(BaseModel):
     max_turnover: float = 0.70
     max_self_correlation: float = 0.70
     max_production_correlation: float = 0.70
+    # Artefact guards: a data quirk can score well on a handful of stocks or
+    # days (one alpha made 97% of its PnL in 10 days holding under one stock).
+    min_holdings: int = 20
+    max_best_10_day_share: float = 0.50
+    min_active_day_share: float = 0.50
     require_no_failed_tests: bool = True
 
 

@@ -24,7 +24,7 @@ from itertools import product
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-from .brain import BrainExecutor, _simulation_key
+from .brain import BrainExecutor, _simulation_key, average_holdings
 from .campaign_feedback import COST_SENSITIVE_REGIONS
 from .fastexpr import BUILTIN_FIELDS, ExpressionValidationError, FastExprCompiler
 from .models import (
@@ -184,7 +184,12 @@ def parse_expression(text: str, compiler: FastExprCompiler) -> ExpressionNode:
 # a company-name field once scored Sharpe 11 by encoding row order.
 NON_SIGNAL_FIELD = re.compile(
     r"(?:^|_)(?:name|names|url|urls|link|links|website|ticker|cusip|isin|sedol)(?:_|\s|$)"
-    r"|company name|web ?link|url of",
+    r"|company name|web ?link|url of"
+    # Codes, dates and provenance flags are numbers, but not quantities.
+    r"|currency[_ ](?:code|type)|integer code|\bidentifier\b"
+    r"|(?:^|_)date(?:_utc)?(?:\s|$)|\bthe (?:utc )?date marking"
+    r"|forecast_actual_(?:\w+_)?(?:flag|indicator)"
+    r"|flag indicating whether the value is",
     re.IGNORECASE,
 )
 
@@ -401,6 +406,7 @@ def _row(
         "turnover": metrics.get("turnover"),
         "returns": metrics.get("returns"),
         "margin": metrics.get("margin"),
+        "holdings": average_holdings(metrics),
         "failed_checks": [
             str(test.get("name"))
             for test in tests
@@ -679,7 +685,7 @@ class VolumeRunner:
                     break
                 # Wait for a wave to finish, or for the running one to finish
                 # simulating so the next can start while it is being read.
-                finished, _ = wait(list(in_flight), timeout=2, return_when=FIRST_COMPLETED)
+                finished, _ = wait(list(in_flight), timeout=0.2, return_when=FIRST_COMPLETED)
                 for future in finished:
                     wave, _event, reserve = in_flight.pop(future)
                     reserved -= reserve
@@ -846,6 +852,9 @@ class VolumeRunner:
             return False
         if row.get("passed_gates") or row.get("failed_checks"):
             return False
+        held = row.get("holdings")
+        if held is not None and held < limits.min_holdings:
+            return False
         correlation = row.get("correlation") or {}
         verdicts = [
             str((correlation.get(name) or {}).get("result", "")).upper()
@@ -901,6 +910,25 @@ class VolumeRunner:
         }
 
 
+def pnl_concentration(daily: Any, limits: EvaluationThresholds) -> dict[str, Any]:
+    """Fail an alpha whose profit comes from few days or that rarely trades."""
+
+    values = [float(value) for value in daily]
+    total = sum(values)
+    if not values or total <= 0:
+        return {"result": "FAIL", "best_10_day_share": None, "active_day_share": 0.0}
+    best = sum(sorted(values, reverse=True)[:10]) / total
+    active = sum(1 for value in values if value != 0) / len(values)
+    passed = (
+        best <= limits.max_best_10_day_share and active >= limits.min_active_day_share
+    )
+    return {
+        "result": "PASS" if passed else "FAIL",
+        "best_10_day_share": round(best, 3),
+        "active_day_share": round(active, 3),
+    }
+
+
 class CorrelationWorker:
     """The correlation engine: checks queued alphas one at a time.
 
@@ -923,12 +951,14 @@ class CorrelationWorker:
         self._thread: threading.Thread | None = None
         self.checked = 0
         self.passed = 0
+        self.artefacts = 0
         self.unanswered: list[dict[str, Any]] = []
         self._decided = {
             row.get("alpha_id")
             for path in (runner.correlations_path, runner.output_dir / "rechecked.jsonl")
             for row in VolumeRunner._read_jsonl(path)
-            if str((row.get("correlation") or {}).get("PROD_CORRELATION", {}).get("result", "")).upper()
+            if (row.get("pnl_check") or {}).get("result") == "FAIL"
+            or str((row.get("correlation") or {}).get("PROD_CORRELATION", {}).get("result", "")).upper()
             in {"PASS", "FAIL"}
         }
 
@@ -993,6 +1023,26 @@ class CorrelationWorker:
         if not alpha_id or alpha_id in self._decided:
             return
         limits = self.runner.thresholds
+        try:
+            pnl_check = pnl_concentration(
+                ace.get_daily_pnl(self.runner.session, alpha_id, timeout=self.timeout),
+                limits,
+            )
+        except Exception as exc:  # no PnL means no verdict: never a pass
+            logger.warning("PnL check failed for %s: %s", alpha_id, exc)
+            self.unanswered.append(row)
+            self.runner.log(f"PnL {alpha_id}: no answer yet, left queued")
+            return
+        if pnl_check["result"] == "FAIL":
+            # Artefact: don't spend a correlation check on it.
+            self._decided.add(alpha_id)
+            with self.runner._lock, self.runner.correlations_path.open(
+                "a", encoding="utf-8"
+            ) as handle:
+                handle.write(json.dumps({**row, "pnl_check": pnl_check}, default=str) + "\n")
+            self.artefacts += 1
+            self.runner.log(f"PnL {alpha_id}: rejected as an artefact {pnl_check}")
+            return
         results: dict[str, Any] = {}
         for name, check, limit in (
             ("SELF_CORRELATION", ace.check_self_corr_test, limits.max_self_correlation),
@@ -1012,7 +1062,9 @@ class CorrelationWorker:
             return
         self._decided.add(alpha_id)
         passed = verdicts == {"PASS"}
-        update = {**row, "correlation": results, "passed_gates": passed}
+        update = {
+            **row, "pnl_check": pnl_check, "correlation": results, "passed_gates": passed
+        }
         with self.runner._lock:
             with self.runner.correlations_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(update, default=str) + "\n")
@@ -1030,5 +1082,6 @@ class CorrelationWorker:
         return {
             "checked": self.checked,
             "passed": self.passed,
+            "artefacts": self.artefacts,
             "still_queued": self.queue.qsize() + len(self.unanswered),
         }

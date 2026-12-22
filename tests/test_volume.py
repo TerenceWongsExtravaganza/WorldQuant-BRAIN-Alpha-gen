@@ -165,6 +165,7 @@ def _fake_ace(sharpe_for):
         return check
 
     fake.generate_alpha = generate_alpha
+    fake.get_daily_pnl = lambda session, alpha_id, timeout=None: pd.Series([1.0] * 500)
     fake.simulate_alpha_list_multi = multi
     fake.simulate_alpha_list = multi
     fake.check_self_corr_test = corr("SELF_CORRELATION")
@@ -274,11 +275,11 @@ class VolumeRunnerTests(unittest.TestCase):
             runner.results_path.write_text(json.dumps(row) + "\n")
             self.assertEqual(
                 runner.recheck_pending_correlations(),
-                {"checked": 1, "passed": 1, "still_queued": 0},
+                {"checked": 1, "passed": 1, "artefacts": 0, "still_queued": 0},
             )
             self.assertEqual(
                 runner.recheck_pending_correlations(),
-                {"checked": 0, "passed": 0, "still_queued": 0},
+                {"checked": 0, "passed": 0, "artefacts": 0, "still_queued": 0},
             )
             self.assertIn("abc", runner.passing_path.read_text())
 
@@ -297,7 +298,7 @@ class VolumeRunnerTests(unittest.TestCase):
             with lock:
                 active["now"] += 1
                 active["max"] = max(active["max"], active["now"])
-            clock.sleep(0.3)  # reading results
+            clock.sleep(1.0)  # reading results
             with lock:
                 active["now"] -= 1
             return results
@@ -309,6 +310,65 @@ class VolumeRunnerTests(unittest.TestCase):
             summary = self._runner(tmp, 40, ["rank(ts_mean({x}, {d}))", "rank({x})"]).run()
         self.assertEqual(summary["simulations_used"], 40)
         self.assertEqual(active["max"], 2)
+
+    def test_artefacts_are_rejected_before_correlation(self):
+        fake, calls = _fake_ace(lambda expression: 1.0)
+        # Flat for years, then a few huge days.
+        fake.get_daily_pnl = lambda session, alpha_id, timeout=None: pd.Series(
+            [0.0] * 2000 + [100.0] * 10 + [1.0] * 70
+        )
+        row = {
+            "alpha_id": "abc", "passed_gates": False, "failed_checks": [],
+            "sharpe": 2.4, "fitness": 5.4, "turnover": 0.055,
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            runner.output_dir.mkdir(parents=True, exist_ok=True)
+            runner.results_path.write_text(json.dumps(row) + "\n")
+            self.assertEqual(runner.recheck_pending_correlations()["artefacts"], 1)
+            self.assertEqual(calls["corr"], 0)
+            self.assertFalse(runner.passing_path.exists())
+            self.assertEqual(runner.recheck_pending_correlations()["artefacts"], 0)
+            self.assertFalse(runner.correlation_pending({**row, "holdings": 0.0}))
+
+    def test_missing_pnl_never_passes(self):
+        fake, calls = _fake_ace(lambda expression: 1.0)
+
+        def broken(session, alpha_id, timeout=None):
+            raise RuntimeError("no answer")
+
+        fake.get_daily_pnl = broken
+        row = {
+            "alpha_id": "abc", "passed_gates": False, "failed_checks": [],
+            "sharpe": 1.6, "fitness": 1.1, "turnover": 0.15,
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            runner.output_dir.mkdir(parents=True, exist_ok=True)
+            runner.results_path.write_text(json.dumps(row) + "\n")
+            self.assertEqual(runner.recheck_pending_correlations()["still_queued"], 1)
+            self.assertFalse(runner.passing_path.exists())
+
+    def test_code_and_date_fields_are_not_signals(self):
+        from alpha_orchestrator.volume import NON_SIGNAL_FIELD
+
+        for text in (
+            "eps_original_currency_fast_d1 Currency code for the original currency",
+            "currency_type_eps_annual12 Integer code for the report currency",
+            "reporting_period_end_date_utc The UTC date marking the end",
+            "forecast_actual_flag_ebit_annual12 Provenance/status flag",
+        ):
+            self.assertTrue(NON_SIGNAL_FIELD.search(text), text)
+        for text in (
+            "bullish_flag_similarity_median_h60 Median similarity to the flag pattern",
+            "total_equity_market_value_usd Market value on the computation date",
+            "forward_pe Forward PE as of the report date",
+        ):
+            self.assertFalse(NON_SIGNAL_FIELD.search(text), text)
 
     def test_unanswered_correlation_stays_queued(self):
         fake, calls = _fake_ace(lambda expression: 1.0)

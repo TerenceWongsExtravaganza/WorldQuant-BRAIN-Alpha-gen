@@ -122,6 +122,15 @@ def _correlation_timeout() -> float | None:
         return None
 
 
+def average_holdings(metrics: dict[str, Any]) -> float | None:
+    """Average long plus short positions, when BRAIN reports both."""
+
+    try:
+        return float(metrics["longCount"]) + float(metrics["shortCount"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 class BrainExecutor:
     def __init__(
         self,
@@ -259,6 +268,9 @@ class BrainExecutor:
         except (TypeError, ValueError):
             return False
         limits = self.thresholds
+        held = average_holdings(metrics)
+        if held is not None and held < limits.min_holdings:
+            return False
         if limits.require_no_failed_tests and any(
             str(test.get("result", "")).upper() == "FAIL" for test in outcome.tests
         ):
@@ -378,6 +390,13 @@ class DeterministicEvaluator:
             reasons.append(
                 f"turnover {turnover!r} is outside "
                 f"{self.thresholds.min_turnover}..{self.thresholds.max_turnover}"
+            )
+
+        held = average_holdings(metrics)
+        if held is not None and held < self.thresholds.min_holdings:
+            reasons.append(
+                f"holds {held:g} stocks on average, below "
+                f"{self.thresholds.min_holdings}"
             )
 
         failed_tests = [

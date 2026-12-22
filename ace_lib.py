@@ -879,6 +879,17 @@ def _poll_correlation(s: SingleSession, url: str, timeout: float | None = None):
     return result
 
 
+def get_daily_pnl(s: SingleSession, alpha_id: str, timeout: float | None = None) -> pd.Series:
+    """Daily PnL for an alpha, with the same time limit as correlation calls."""
+
+    body = _poll_correlation(
+        s, brain_api_url + "/alphas/" + alpha_id + "/recordsets/daily-pnl", timeout
+    ).json()
+    columns = [item["name"] for item in body["schema"]["properties"]]
+    frame = pd.DataFrame(body["records"], columns=columns)
+    return pd.to_numeric(frame["pnl"], errors="coerce").fillna(0.0)
+
+
 def get_prod_corr(s: SingleSession, alpha_id: str, timeout: float | None = None) -> pd.DataFrame:
     """
     Retrieve the production correlation data for a specific alpha.
