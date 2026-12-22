@@ -247,6 +247,18 @@ class VolumeRunnerTests(unittest.TestCase):
                     ("ts_decay_linear(rank(ts_mean(x, 20)), 5)", "INDUSTRY"),
                 ],
             )
+            blocked = runner.followups(
+                "rank(ts_corr(x, y, 120))", base,
+                {"sharpe": 1.9, "fitness": 1.1, "turnover": 0.05,
+                 "failed_checks": ["LOW_SUB_UNIVERSE_SHARPE"]}, 0,
+            )
+            self.assertEqual(
+                [(text, variant.neutralization) for text, variant in blocked],
+                [
+                    ("rank(ts_corr(x, y, 120))", "SUBINDUSTRY"),
+                    ("rank(ts_corr(x, y, 250))", "INDUSTRY"),
+                ],
+            )
             self.assertEqual(
                 runner.followups("r(x)", base, {"sharpe": 1.4, "fitness": 0.7}, 2), []
             )

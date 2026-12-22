@@ -563,6 +563,8 @@ class VolumeRunner:
         near_miss = sharpe >= self.settings.near_miss_share * limits.min_sharpe and (
             (isinstance(fitness, (int, float)) and fitness < limits.min_fitness)
             or (isinstance(turnover, (int, float)) and turnover > limits.max_turnover)
+            # Good headline numbers, stopped by e.g. sub-universe Sharpe.
+            or bool(row.get("failed_checks"))
         )
         if not near_miss or generation > 1:
             return children

@@ -219,6 +219,8 @@ python run_alpha_research.py volume --max-simulations 500 \
   fitness, turnover and every BRAIN check. Decisions go to
   `correlations.jsonl`; passes also go to `passing.jsonl`. An alpha BRAIN
   does not answer for (outage, rate limit) stays queued.
+- `templates/two_field.json` is a ready-made, mostly two-field set for
+  `--templates`.
 - Artefact guards: before a correlation check, an alpha is rejected if it
   holds fewer than 20 stocks on average, makes over half its profit in its 10
   best days, or trades on under half of the days since its first trade (or
