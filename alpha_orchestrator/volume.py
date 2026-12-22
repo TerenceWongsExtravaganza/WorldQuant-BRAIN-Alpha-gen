@@ -307,6 +307,10 @@ class VolumeSettings:
     near_miss_share: float = 0.9
     # Results beyond this |Sharpe| are artifacts (identifier fields etc.).
     max_plausible_sharpe: float = 5.0
+    # After the last wave, how long to let the correlation engine finish.
+    correlation_drain_seconds: float = 1800.0
+    # Per-check time limit for the correlation engine.
+    correlation_timeout: float = 600.0
     seed: int = 0
     batches_per_wave: int = 2
 
@@ -396,6 +400,10 @@ class VolumeRunner:
         self.results_path = self.output_dir / "results.jsonl"
         self.passing_path = self.output_dir / "passing.jsonl"
         self.summary_path = self.output_dir / "summary.json"
+        self.correlations_path = self.output_dir / "correlations.jsonl"
+        import threading
+
+        self._lock = threading.Lock()
 
     # -- planning -------------------------------------------------------
     def settings_variants(self) -> list[BrainConfig]:
@@ -525,7 +533,22 @@ class VolumeRunner:
                     yield text, variant
 
     # -- running --------------------------------------------------------
-    def run(self) -> dict[str, Any]:
+    def run(self, *, correlation_worker: bool = True) -> dict[str, Any]:
+        """Simulate until the budget or the queue runs out.
+
+        Two engines run side by side:
+
+        - the simulation engine keeps every slot busy. The next wave is sent
+          as soon as the previous one finishes simulating, while its results
+          are still being read;
+        - the correlation engine (a background thread) checks self and
+          production correlation for alphas that pass every other gate,
+          one at a time, at BRAIN's pace. It never holds up simulation.
+        """
+
+        import threading
+        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
         self.output_dir.mkdir(parents=True, exist_ok=True)
         done, used = self._done_keys()
         limit = self.settings.max_simulations
@@ -535,19 +558,25 @@ class VolumeRunner:
         self.log(
             f"High-volume run: {len(self.fields)} fields, "
             f"{len(self.settings.templates)} templates, {slots} slots x {batch}; "
-            f"{used} of {limit} simulations already used"
+            f"{used:.0f} of {limit} simulations already used"
         )
         queue = self.queue(done)
-        flips = self._pending_followups(done)
+        followups = self._pending_followups(done)
         compile_errors = 0
         started = time.monotonic()
-        stats: dict[str, Any] = {"simulated": 0, "passed": 0, "followups": 0}
+        stats: dict[str, Any] = {"simulated": 0, "awaiting_correlation": 0, "followups": 0}
         exhausted = False
-        while used < limit and not (exhausted and not flips):
-            room = min(wave_size, limit - used)
-            wave: list[tuple[AlphaCandidate, BrainConfig, str, str | None, int]] = []
-            while flips and len(wave) < room:
-                text, variant, parent, generation = flips.pop(0)
+        stopping = False
+
+        worker = CorrelationWorker(self) if correlation_worker else None
+        if worker is not None:
+            worker.start()
+
+        def next_wave(room: int) -> list[tuple[AlphaCandidate, BrainConfig, str, str | None, int]]:
+            nonlocal exhausted, compile_errors
+            wave = []
+            while followups and len(wave) < room:
+                text, variant, parent, generation = followups.pop(0)
                 compiled = self._compile(text, variant)
                 if compiled is not None:
                     wave.append((compiled, variant, text, parent, generation))
@@ -562,72 +591,129 @@ class VolumeRunner:
                     compile_errors += 1
                     continue
                 wave.append((compiled, variant, text, None, 0))
-            if not wave:
-                break
-            # Single-alpha retries must fit in what is left of the budget.
-            outcomes, attempts = self._simulate(
-                [item[0] for item in wave],
-                max_retries=int(limit - used - len(wave)),
-            )
-            used += attempts
-            by_id = {item.candidate_id: item for item in outcomes if item.success}
-            if len(by_id) < len(wave) / 2:
-                # Most of the wave came back empty: usually an expired BRAIN
-                # login or an outage. Record nothing as done, so a rerun
-                # retries these, and stop instead of burning budget.
-                self.log(
-                    f"Stopping: only {len(by_id)} of {len(wave)} alphas returned "
-                    "results (expired login or BRAIN outage?). Rerun to resume."
-                )
-                stats["stopped"] = "most of a wave returned no results"
-                break
-            with self.results_path.open("a", encoding="utf-8") as results, \
-                    self.passing_path.open("a", encoding="utf-8") as passing:
-                share = attempts / max(len(wave), 1)
-                for candidate, variant, text, parent, generation in wave:
-                    outcome = by_id.get(candidate.id)
-                    if outcome is None:
-                        # Invalid on BRAIN even when simulated alone; mark it
-                        # done so it is not retried forever.
-                        row = {
-                            "time": datetime.now(timezone.utc).isoformat(),
-                            "fastexpr": text,
-                            "success": False,
-                            "passed_gates": False,
-                            "flipped_from": parent,
-                            "settings": variant.model_dump(mode="json"),
-                        }
-                    else:
-                        passed = self._passes(outcome)
-                        row = _row(
-                            outcome, variant, passed,
-                            flipped_from=parent, generation=generation,
+            return wave
+
+        # future -> (wave, finished-simulating event, budget reserved for it)
+        in_flight: dict[Any, tuple[list, Any, int]] = {}
+        reserved = 0
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            while True:
+                # Launch a wave when nothing is simulating right now.
+                simulating = any(not event.is_set() for _, event, _ in in_flight.values())
+                if not stopping and not simulating:
+                    room = int(min(wave_size, limit - used - reserved))
+                    wave = next_wave(room) if room > 0 else []
+                    if wave:
+                        # Retries of alphas cancelled by a bad neighbour: allow
+                        # up to a tenth of the wave, within what is left.
+                        retries = int(
+                            min(
+                                limit - used - reserved - len(wave),
+                                max(2, len(wave) // 10),
+                            )
                         )
-                        stats["simulated"] += 1
-                        if passed:
-                            stats["passed"] += 1
-                            passing.write(json.dumps(row, default=str) + "\n")
-                        for child, child_variant in self.followups(
-                            text, variant, row, generation
-                        ):
-                            key = self.plan_key(child, child_variant)
-                            if key not in done:
-                                done.add(key)
-                                flips.append((child, child_variant, text, generation + 1))
-                                stats["followups"] += 1
-                    row["plan_key"] = self.plan_key(text, variant)
-                    row["attempts"] = share
-                    results.write(json.dumps(row, default=str) + "\n")
-            elapsed = (time.monotonic() - started) / 60
-            self.log(
-                f"{used:.0f}/{limit} simulations, {stats['passed']} passing, "
-                f"{elapsed:.1f} min"
-            )
-        if "stopped" not in stats:
-            stats["correlation_rechecked"] = self.recheck_pending_correlations()
+                        finished_simulating = threading.Event()
+                        future = pool.submit(
+                            self._simulate,
+                            [item[0] for item in wave],
+                            max_retries=retries,
+                            on_simulated=finished_simulating.set,
+                        )
+                        reserve = len(wave) + max(retries, 0)
+                        in_flight[future] = (wave, finished_simulating, reserve)
+                        reserved += reserve
+                        continue
+                if not in_flight:
+                    break
+                # Wait for a wave to finish, or for the running one to finish
+                # simulating so the next can start while it is being read.
+                finished, _ = wait(list(in_flight), timeout=2, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    wave, _event, reserve = in_flight.pop(future)
+                    reserved -= reserve
+                    outcomes, attempts = future.result()
+                    used += attempts
+                    if not self._record_wave(wave, outcomes, attempts, done, followups, stats, worker):
+                        stopping = True
+                    elapsed = (time.monotonic() - started) / 60
+                    self.log(
+                        f"{used:.0f}/{limit} simulations, "
+                        f"{stats['awaiting_correlation']} sent to correlation, "
+                        f"{worker.passed if worker else 0} passing, {elapsed:.1f} min"
+                    )
+                if (exhausted and not followups) or used >= limit:
+                    stopping = True
+        finally:
+            pool.shutdown(wait=True)
+            if worker is not None:
+                worker.finish(timeout=self.settings.correlation_drain_seconds)
+        if worker is not None:
+            stats["correlation"] = worker.counts()
         summary = self.summary(used=used, compile_errors=compile_errors, stats=stats)
         self.summary_path.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
         return summary
+
+    def _record_wave(
+        self,
+        wave: list,
+        outcomes: list[SimulationOutcome],
+        attempts: float,
+        done: set[str],
+        followups: list,
+        stats: dict[str, Any],
+        worker: "CorrelationWorker | None",
+    ) -> bool:
+        """Write a finished wave's rows. Returns False when the run should stop."""
+
+        by_id = {item.candidate_id: item for item in outcomes if item.success}
+        if len(by_id) < len(wave) / 2:
+            # Most of the wave came back empty: usually an expired BRAIN
+            # login or an outage. Record nothing as done, so a rerun retries
+            # these, and stop instead of burning budget.
+            self.log(
+                f"Stopping: only {len(by_id)} of {len(wave)} alphas returned "
+                "results (expired login or BRAIN outage?). Rerun to resume."
+            )
+            stats["stopped"] = "most of a wave returned no results"
+            return False
+        share = attempts / max(len(wave), 1)
+        with self._lock, self.results_path.open("a", encoding="utf-8") as results:
+            for candidate, variant, text, parent, generation in wave:
+                outcome = by_id.get(candidate.id)
+                if outcome is None:
+                    # Invalid on BRAIN even when simulated alone; mark it done
+                    # so it is not retried forever.
+                    row = {
+                        "time": datetime.now(timezone.utc).isoformat(),
+                        "fastexpr": text,
+                        "success": False,
+                        "passed_gates": False,
+                        "flipped_from": parent,
+                        "settings": variant.model_dump(mode="json"),
+                    }
+                else:
+                    row = _row(
+                        outcome, variant, False,
+                        flipped_from=parent, generation=generation,
+                    )
+                    stats["simulated"] += 1
+                    if self.correlation_pending(row):
+                        stats["awaiting_correlation"] += 1
+                        if worker is not None:
+                            worker.submit(row)
+                    for child, child_variant in self.followups(
+                        text, variant, row, generation
+                    ):
+                        key = self.plan_key(child, child_variant)
+                        if key not in done:
+                            done.add(key)
+                            followups.append((child, child_variant, text, generation + 1))
+                            stats["followups"] += 1
+                row["plan_key"] = self.plan_key(text, variant)
+                row["attempts"] = share
+                results.write(json.dumps(row, default=str) + "\n")
+        return True
 
     def _compile(self, text: str, settings: BrainConfig) -> AlphaCandidate | None:
         try:
@@ -641,7 +727,11 @@ class VolumeRunner:
             return None
 
     def _simulate(
-        self, candidates: list[AlphaCandidate], *, max_retries: int | None = None
+        self,
+        candidates: list[AlphaCandidate],
+        *,
+        max_retries: int | None = None,
+        on_simulated: Callable[[], None] | None = None,
     ) -> tuple[list[SimulationOutcome], float]:
         count = len(candidates)
         policy = SimulationPolicy.model_construct(
@@ -659,13 +749,26 @@ class VolumeRunner:
             policy=policy,
             thresholds=self.thresholds,
         )
+        def progress(phase: str, completed: int, total: int) -> None:
+            # Slots are free once BRAIN has finished simulating the wave;
+            # reading the results can overlap with the next wave.
+            if phase == "statistics" and on_simulated is not None:
+                on_simulated()
+
         try:
             outcomes = executor.simulate(
-                candidates, include_yearly_stats=False, max_retries=max_retries
+                candidates,
+                include_correlations=False,
+                include_yearly_stats=False,
+                max_retries=max_retries,
+                progress_callback=progress,
             )
         except Exception as exc:  # keep going; the wave is counted as spent
             logger.warning("wave failed: %s", exc)
             return [], float(executor.attempts or count)
+        finally:
+            if on_simulated is not None:
+                on_simulated()
         return outcomes, float(executor.attempts or count)
 
     def _passes(self, outcome: SimulationOutcome) -> bool:
@@ -690,72 +793,34 @@ class VolumeRunner:
             and limits.min_turnover <= turnover <= limits.max_turnover
         ):
             return False
+        if row.get("passed_gates") or row.get("failed_checks"):
+            return False
         correlation = row.get("correlation") or {}
-        return (
-            not row.get("passed_gates")
-            and not row.get("failed_checks")
-            and any(
-                str((item or {}).get("result", "")).upper() == "PENDING"
-                for item in correlation.values()
-            )
-        )
+        verdicts = [
+            str((correlation.get(name) or {}).get("result", "")).upper()
+            for name in ("SELF_CORRELATION", "PROD_CORRELATION")
+        ]
+        # Not yet checked, or a check that got no answer.
+        return any(verdict not in {"PASS", "FAIL"} for verdict in verdicts)
 
-    def recheck_pending_correlations(self, timeout: float = 600.0) -> dict[str, int]:
-        """Retry timed-out correlation checks once more, with a longer limit.
+    def recheck_pending_correlations(self, timeout: float | None = None) -> dict[str, int]:
+        """Run the correlation engine once over every queued alpha (no simulations)."""
 
-        Only alphas that passed every other gate are rechecked. Outcomes go
-        to rechecked.jsonl (so each alpha is rechecked once) and, when both
-        checks pass, to passing.jsonl.
-        """
+        worker = CorrelationWorker(self, timeout=timeout)
+        worker.seed_from_results()
+        worker.drain()
+        return worker.counts()
 
-        import ace_lib as ace
-
-        rechecked_path = self.output_dir / "rechecked.jsonl"
-        already = set()
-        if rechecked_path.exists():
-            for line in rechecked_path.read_text(encoding="utf-8").splitlines():
+    @staticmethod
+    def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+        rows = []
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
                 try:
-                    already.add(json.loads(line).get("alpha_id"))
+                    rows.append(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-        counts = {"rechecked": 0, "passed": 0}
-        for row in self._rows():
-            alpha_id = row.get("alpha_id")
-            if not alpha_id or alpha_id in already or not self.correlation_pending(row):
-                continue
-            already.add(alpha_id)
-            results: dict[str, Any] = {}
-            for name, check, limit in (
-                ("SELF_CORRELATION", ace.check_self_corr_test, self.thresholds.max_self_correlation),
-                ("PROD_CORRELATION", ace.check_prod_corr_test, self.thresholds.max_production_correlation),
-            ):
-                try:
-                    frame = check(self.session, alpha_id, threshold=limit, timeout=timeout)
-                    record = frame.to_dict(orient="records")[0]
-                    results[name] = {"result": record.get("result"), "value": record.get("value")}
-                except Exception as exc:  # keep going
-                    results[name] = {"result": "PENDING", "error": str(exc)}
-            verdicts = {str(item.get("result", "")).upper() for item in results.values()}
-            if not verdicts <= {"PASS", "FAIL"}:
-                # Still no answer (outage, rate limit): leave it for a later
-                # recheck instead of recording it as done.
-                already.discard(alpha_id)
-                self.log(f"Correlation recheck {alpha_id}: no answer yet, will retry later")
-                continue
-            passed = verdicts == {"PASS"}
-            update = {**row, "correlation": results, "passed_gates": passed, "rechecked": True}
-            with rechecked_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(update, default=str) + "\n")
-            if passed:
-                with self.passing_path.open("a", encoding="utf-8") as handle:
-                    handle.write(json.dumps(update, default=str) + "\n")
-                counts["passed"] += 1
-            counts["rechecked"] += 1
-            self.log(
-                f"Correlation recheck {alpha_id}: "
-                + ", ".join(f"{k} {v.get('result')} {v.get('value')}" for k, v in results.items())
-            )
-        return counts
+        return rows
 
     def summary(
         self, *, used: float, compile_errors: int, stats: dict[str, int]
@@ -771,9 +836,8 @@ class VolumeRunner:
             "simulations_used": round(used),
             "results": len(rows),
             "with_metrics": len(scored),
-            "passing": sum(1 for row in rows if row.get("passed_gates"))
-            + int((stats.get("correlation_rechecked") or {}).get("passed", 0)),
-            "correlation_pending": sum(1 for row in rows if self.correlation_pending(row)),
+            "passing": len(self._read_jsonl(self.passing_path)),
+            "awaiting_correlation": len(CorrelationWorker(self).outstanding()),
             "this_run": stats,
             "compile_skipped_this_run": compile_errors,
             "near_misses": [
@@ -783,4 +847,137 @@ class VolumeRunner:
             "failed_checks": dict(sorted(failures.items(), key=lambda kv: -kv[1])),
             "results_file": str(self.results_path),
             "passing_file": str(self.passing_path),
+        }
+
+
+class CorrelationWorker:
+    """The correlation engine: checks queued alphas one at a time.
+
+    It runs beside the simulation engine (as a thread) or on its own
+    (``volume --recheck-correlations``). Each alpha is checked against
+    self and production correlation with a long time limit; an answer of
+    PASS or FAIL is recorded in correlations.jsonl, passes also go to
+    passing.jsonl, and an alpha BRAIN did not answer for stays queued for a
+    later attempt. Only alphas that passed every other gate are queued.
+    """
+
+    def __init__(self, runner: "VolumeRunner", *, timeout: float | None = None) -> None:
+        import queue
+        import threading
+
+        self.runner = runner
+        self.timeout = timeout if timeout is not None else runner.settings.correlation_timeout
+        self.queue: "queue.Queue[dict[str, Any]]" = queue.Queue()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.checked = 0
+        self.passed = 0
+        self.unanswered: list[dict[str, Any]] = []
+        self._decided = {
+            row.get("alpha_id")
+            for path in (runner.correlations_path, runner.output_dir / "rechecked.jsonl")
+            for row in VolumeRunner._read_jsonl(path)
+            if str((row.get("correlation") or {}).get("PROD_CORRELATION", {}).get("result", "")).upper()
+            in {"PASS", "FAIL"}
+        }
+
+    def outstanding(self) -> list[dict[str, Any]]:
+        return [
+            row
+            for row in self.runner._rows()
+            if row.get("alpha_id")
+            and row.get("alpha_id") not in self._decided
+            and self.runner.correlation_pending(row)
+        ]
+
+    def seed_from_results(self) -> None:
+        for row in self.outstanding():
+            self.submit(row)
+
+    def submit(self, row: dict[str, Any]) -> None:
+        if row.get("alpha_id") and row.get("alpha_id") not in self._decided:
+            self.queue.put(row)
+
+    def start(self) -> None:
+        import threading
+
+        self.seed_from_results()
+        self._thread = threading.Thread(target=self._loop, name="correlation-engine", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        import queue
+
+        while not self._stop.is_set():
+            try:
+                row = self.queue.get(timeout=1)
+            except queue.Empty:
+                continue
+            self.check(row)
+
+    def drain(self) -> None:
+        import queue
+
+        while True:
+            try:
+                row = self.queue.get_nowait()
+            except queue.Empty:
+                return
+            self.check(row)
+
+    def finish(self, timeout: float) -> None:
+        """Let the queue empty (up to ``timeout`` seconds), then stop."""
+
+        deadline = time.monotonic() + timeout
+        while not self.queue.empty() and time.monotonic() < deadline:
+            time.sleep(1)
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(self.timeout, 1) * 2 + 5)
+
+    def check(self, row: dict[str, Any]) -> None:
+        import ace_lib as ace
+
+        alpha_id = row.get("alpha_id")
+        if not alpha_id or alpha_id in self._decided:
+            return
+        limits = self.runner.thresholds
+        results: dict[str, Any] = {}
+        for name, check, limit in (
+            ("SELF_CORRELATION", ace.check_self_corr_test, limits.max_self_correlation),
+            ("PROD_CORRELATION", ace.check_prod_corr_test, limits.max_production_correlation),
+        ):
+            try:
+                frame = check(self.runner.session, alpha_id, threshold=limit, timeout=self.timeout)
+                record = frame.to_dict(orient="records")[0]
+                results[name] = {"result": record.get("result"), "value": record.get("value")}
+            except Exception as exc:  # keep the engine alive
+                results[name] = {"result": "PENDING", "error": str(exc)}
+        verdicts = {str(item.get("result", "")).upper() for item in results.values()}
+        if not verdicts <= {"PASS", "FAIL"}:
+            # No answer (outage, rate limit): leave it for a later run.
+            self.unanswered.append(row)
+            self.runner.log(f"Correlation {alpha_id}: no answer yet, left queued")
+            return
+        self._decided.add(alpha_id)
+        passed = verdicts == {"PASS"}
+        update = {**row, "correlation": results, "passed_gates": passed}
+        with self.runner._lock:
+            with self.runner.correlations_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(update, default=str) + "\n")
+            if passed:
+                with self.runner.passing_path.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(update, default=str) + "\n")
+        self.checked += 1
+        self.passed += int(passed)
+        self.runner.log(
+            f"Correlation {alpha_id}: "
+            + ", ".join(f"{k} {v.get('result')} {v.get('value')}" for k, v in results.items())
+        )
+
+    def counts(self) -> dict[str, int]:
+        return {
+            "checked": self.checked,
+            "passed": self.passed,
+            "still_queued": self.queue.qsize() + len(self.unanswered),
         }

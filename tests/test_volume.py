@@ -238,12 +238,64 @@ class VolumeRunnerTests(unittest.TestCase):
             runner.output_dir.mkdir(parents=True, exist_ok=True)
             runner.results_path.write_text(json.dumps(row) + "\n")
             self.assertEqual(
-                runner.recheck_pending_correlations(), {"rechecked": 1, "passed": 1}
+                runner.recheck_pending_correlations(),
+                {"checked": 1, "passed": 1, "still_queued": 0},
             )
             self.assertEqual(
-                runner.recheck_pending_correlations(), {"rechecked": 0, "passed": 0}
+                runner.recheck_pending_correlations(),
+                {"checked": 0, "passed": 0, "still_queued": 0},
             )
             self.assertIn("abc", runner.passing_path.read_text())
+
+    def test_next_wave_starts_while_previous_results_are_read(self):
+        import threading
+        import time as clock
+
+        fake, calls = _fake_ace(lambda expression: 0.2)
+        inner = fake.simulate_alpha_list_multi
+        active = {"now": 0, "max": 0}
+        lock = threading.Lock()
+
+        def multi(session, payloads, **kwargs):
+            results = inner(session, payloads)
+            kwargs["progress_callback"]("statistics", 0, len(payloads))
+            with lock:
+                active["now"] += 1
+                active["max"] = max(active["max"], active["now"])
+            clock.sleep(0.3)  # reading results
+            with lock:
+                active["now"] -= 1
+            return results
+
+        fake.simulate_alpha_list_multi = multi
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            summary = self._runner(tmp, 40, ["rank(ts_mean({x}, {d}))", "rank({x})"]).run()
+        self.assertEqual(summary["simulations_used"], 40)
+        self.assertEqual(active["max"], 2)
+
+    def test_unanswered_correlation_stays_queued(self):
+        fake, calls = _fake_ace(lambda expression: 1.0)
+
+        def no_answer(session, alpha_id, threshold=0.7, timeout=None):
+            return pd.DataFrame([{"name": "X", "result": "PENDING", "value": None}])
+
+        fake.check_prod_corr_test = no_answer
+        row = {
+            "alpha_id": "abc", "plan_key": "rank(x)|INDUSTRY|0",
+            "passed_gates": False, "failed_checks": [],
+            "sharpe": 1.6, "fitness": 1.1, "turnover": 0.15,
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            runner.output_dir.mkdir(parents=True, exist_ok=True)
+            runner.results_path.write_text(json.dumps(row) + "\n")
+            self.assertEqual(runner.recheck_pending_correlations()["still_queued"], 1)
+            self.assertEqual(runner.recheck_pending_correlations()["still_queued"], 1)
+            self.assertFalse(runner.passing_path.exists())
 
     def test_recheck_skips_alphas_below_the_bar(self):
         with tempfile.TemporaryDirectory() as tmp:

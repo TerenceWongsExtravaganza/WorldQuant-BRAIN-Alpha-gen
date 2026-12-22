@@ -212,8 +212,15 @@ python run_alpha_research.py volume --max-simulations 500 \
   `summary.json` lists the top 20 near misses and the most-failed checks.
 - Rerun the same command (same `--output-dir`) to resume: nothing is
   simulated twice, and `--max-simulations` is the total across runs.
-- Correlation is checked only for alphas that pass Sharpe, fitness, turnover
-  and every BRAIN check.
+- Two engines: the simulation engine keeps every slot busy (the next wave
+  is sent while the previous wave's results are read), and a separate
+  correlation engine checks self and production correlation in the
+  background, one alpha at a time, only for alphas that pass Sharpe,
+  fitness, turnover and every BRAIN check. Decisions go to
+  `correlations.jsonl`; passes also go to `passing.jsonl`. An alpha BRAIN
+  does not answer for (outage, rate limit) stays queued.
+- `--recheck-correlations` runs only the correlation engine over the queue
+  (no simulations), e.g. after an outage.
 - Follow-ups: outside CHN, an alpha with Sharpe at or below -1.0 is retried
   with its sign flipped (in CHN, which is cost-dominated, flips are skipped
   and only windows of 60+ days are used). A near miss, Sharpe within 90% of
