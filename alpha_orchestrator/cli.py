@@ -195,8 +195,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="how many {y} fields to pair with each {x} (default 3)",
     )
     volume_parser.add_argument(
-        "--templates", type=Path, default=None,
-        help="JSON list of templates with {x} field, {d} window, {g} group slots",
+        "--templates", type=Path, nargs="+", default=None,
+        help=(
+            "JSON files of templates with {x} field, {d} window, {g} group "
+            "slots; several files are mixed into one run"
+        ),
     )
     volume_parser.add_argument("--windows", nargs="*", type=int, default=None)
     volume_parser.add_argument("--groups", nargs="*", default=None)
@@ -769,13 +772,16 @@ def _ensure_failed_research_report(
 def _run_volume(args: argparse.Namespace) -> int:
     from .catalog import CatalogService
     from .fastexpr import FastExprCompiler
-    from .volume import DEFAULT_GROUPS, DEFAULT_TEMPLATES, DEFAULT_WINDOWS, VolumeRunner, VolumeSettings, load_templates
+    from .volume import DEFAULT_GROUPS, DEFAULT_TEMPLATES, DEFAULT_WINDOWS, VolumeRunner, VolumeSettings, fill_slots, load_templates
 
     config = _config(args)
     templates = list(DEFAULT_TEMPLATES)
     slots = {}
     if args.templates:
-        templates, slots = load_templates(args.templates)
+        # Slot names belong to their own file, so fill them file by file.
+        loaded = [load_templates(path) for path in args.templates]
+        slots = {name: options for _, group in loaded for name, options in group.items()}
+        templates = [text for texts, group in loaded for text in fill_slots(texts, group)]
     if slots and args.underutilized_only:
         # Slot fields are named by hand, so the tag cannot filter them.
         print("--underutilized-only does not work with a template file that names its fields.")
@@ -783,7 +789,6 @@ def _run_volume(args: argparse.Namespace) -> int:
     settings = VolumeSettings(
         config=config,
         templates=templates,
-        slots=slots,
         windows=args.windows or list(DEFAULT_WINDOWS),
         groups=args.groups or list(DEFAULT_GROUPS),
         neutralizations=args.neutralizations or [],

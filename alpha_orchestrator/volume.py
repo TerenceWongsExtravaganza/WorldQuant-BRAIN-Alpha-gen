@@ -499,7 +499,6 @@ def expand_templates(
 class VolumeSettings:
     config: BrainConfig
     templates: list[str] = dataclass_field(default_factory=lambda: list(DEFAULT_TEMPLATES))
-    slots: SlotOptions = dataclass_field(default_factory=dict)
     windows: list[int] = dataclass_field(default_factory=lambda: list(DEFAULT_WINDOWS))
     groups: list[str] = dataclass_field(default_factory=lambda: list(DEFAULT_GROUPS))
     neutralizations: list[str] = dataclass_field(default_factory=list)
@@ -652,7 +651,7 @@ class VolumeRunner:
                 LOW_TURNOVER_WINDOWS
             )
         return expand_templates(
-            fill_slots(self.settings.templates, self.settings.slots),
+            self.settings.templates,
             self.fields,
             windows=windows,
             groups=self.settings.groups,
