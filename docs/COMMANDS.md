@@ -191,6 +191,20 @@ submit alphas automatically. Failed campaigns write the same file with status
 The top-level `current_iteration` records the most recent attempted round;
 `campaign.rounds_completed` separately records the latest completed round.
 
+### Write the rounds yourself instead of using the model
+
+`--planner handoff` runs the same campaign from written round files, with no
+model key, and pauses between rounds for the next one:
+
+```powershell
+python run_alpha_research.py campaign --round round-1.json             # check only
+python run_alpha_research.py campaign --round round-1.json --simulate  # run it
+python run_alpha_research.py campaign --resume <campaign-id> --simulate
+```
+
+`--resume` also continues a campaign that was interrupted, in either mode.
+See [HANDOFF.md](HANDOFF.md) for the file format and rules.
+
 ## High-volume mode
 
 `volume` skips the LLM planner. It expands expression templates (slots `{x}`

@@ -34,6 +34,7 @@ from .models import (
     CampaignReport,
     CampaignStatus,
     AlphaCandidate,
+    CompiledCandidate,
     EvaluationDecision,
     EvaluationThresholds,
     ExpressionNode,
@@ -182,6 +183,9 @@ fields match the recommendation.
 # that fails compilation or duplicates an earlier expression does not leave a
 # simulation slot empty. Unused spares are never simulated.
 CAMPAIGN_SPARE_CANDIDATES = 1
+
+# Placeholder until the first round supplies the campaign's hypothesis.
+AUTONOMOUS_CAMPAIGN_IDEA = "Autonomous hypothesis discovery campaign"
 
 PLANNING_EXHAUSTED_SENTINEL = "__ALPHA_PLANNING_EXHAUSTED__"
 SIMULATION_SETTING_FIELDS = (
@@ -906,6 +910,72 @@ def _fit_injected_candidates(
             for candidate in candidates
         ],
     )
+
+
+def root_hypothesis_of(report: CampaignReport | None) -> HypothesisSpec | None:
+    """The thesis fixed by the campaign's first planned round."""
+
+    for item in report.rounds if report else []:
+        if item.proposal is not None:
+            return item.proposal.hypothesis.model_copy(deep=True)
+    return None
+
+
+def campaign_resume_policy(report: CampaignReport) -> CampaignPolicy:
+    """The limits a campaign started with; resuming never widens them."""
+
+    campaign = report.campaign
+    values = {
+        name: getattr(campaign, name)
+        for name in (
+            "batch_size",
+            "max_rounds",
+            "max_total_simulations",
+            "stop_after_stalled_rounds",
+            "confirmation_rounds",
+        )
+    }
+    if report.minimum_score_improvement is not None:
+        values["minimum_score_improvement"] = report.minimum_score_improvement
+    return CampaignPolicy(**values)
+
+
+def prepare_campaign_resume(report: CampaignReport) -> None:
+    """Return a waiting or interrupted campaign to the start of its round."""
+
+    campaign = report.campaign
+    if campaign.status not in {CampaignStatus.ACTIVE, CampaignStatus.FAILED}:
+        raise ValueError(
+            f"campaign {campaign.id} already ended with status "
+            f"{campaign.status}: {campaign.stop_reason}"
+        )
+    for item in [entry for entry in report.rounds if entry.partial]:
+        if item.run.iteration_number != report.current_iteration or (
+            campaign.rounds_completed >= report.current_iteration
+        ):
+            continue
+        # The interrupted round runs again, so its expressions must not count
+        # as already tested.
+        report.rounds.remove(item)
+        report.planning_failures.append(
+            {
+                "iteration": report.current_iteration,
+                "status": "ROUND_INTERRUPTED",
+                "error": item.run.error or "the round did not finish",
+            }
+        )
+    if campaign.rounds_completed >= report.current_iteration:
+        # Stopped after a round was recorded but before the next one began.
+        report.current_iteration = campaign.rounds_completed + 1
+    campaign.simulations_used += report.reserved_simulations
+    report.reserved_simulations = 0
+    report.waiting_for_round = False
+    report.partial = False
+    report.failure_phase = None
+    report.error_type = None
+    campaign.status = CampaignStatus.ACTIVE
+    campaign.error = None
+    campaign.stop_reason = None
 
 
 def _finite_metric(metrics: dict[str, Any], name: str) -> float:
@@ -1751,11 +1821,21 @@ class AlphaResearchOrchestrator:
         *,
         simulate: bool = True,
         campaign_policy: CampaignPolicy | None = None,
+        planner_mode: str = "auto",
+        written_round: ResearchProposal | None = None,
+        resume: CampaignReport | None = None,
+        checkpoint: Callable[[CampaignReport], None] | None = None,
     ) -> CampaignReport:
         """Iteratively test controlled implementations of one hypothesis.
 
         When ``idea`` is ``None``, the planner discovers the root hypothesis
         autonomously before the normal campaign refinement loop begins.
+
+        With ``planner_mode="handoff"`` no model is called: ``written_round``
+        is simulated as the current round, and the campaign returns with
+        ``waiting_for_round`` set when it needs the next one. ``resume``
+        continues a waiting or interrupted campaign in either mode, and
+        ``checkpoint`` is called whenever its saved state should be updated.
         """
 
         self.last_report = None
@@ -1765,23 +1845,41 @@ class AlphaResearchOrchestrator:
                 "campaigns require --simulate because later rounds depend "
                 "on measured BRAIN outcomes"
             )
-        autonomous = idea is None
-        campaign_idea = idea or "Autonomous hypothesis discovery campaign"
-        policy = campaign_policy or CampaignPolicy(
-            batch_size=self.policy.max_candidates_per_run
-        )
-        campaign = ResearchCampaign(
-            idea=campaign_idea,
-            model=self.model,
-            batch_size=policy.batch_size,
-            max_rounds=policy.max_rounds,
-            max_total_simulations=policy.max_total_simulations,
-            stop_after_stalled_rounds=policy.stop_after_stalled_rounds,
-            confirmation_rounds=policy.confirmation_rounds,
-        )
-        self.repository.create_campaign(campaign)
-        campaign_report = CampaignReport(campaign=campaign)
+        handoff = planner_mode == "handoff"
+        if resume is None:
+            if idea is None and written_round is not None:
+                idea = written_round.hypothesis.title
+            policy = campaign_policy or CampaignPolicy(
+                batch_size=self.policy.max_candidates_per_run
+            )
+            campaign = ResearchCampaign(
+                idea=idea or AUTONOMOUS_CAMPAIGN_IDEA,
+                model=self.model,
+                batch_size=policy.batch_size,
+                max_rounds=policy.max_rounds,
+                max_total_simulations=policy.max_total_simulations,
+                stop_after_stalled_rounds=policy.stop_after_stalled_rounds,
+                confirmation_rounds=policy.confirmation_rounds,
+            )
+            self.repository.create_campaign(campaign)
+            campaign_report = CampaignReport(
+                campaign=campaign,
+                minimum_score_improvement=policy.minimum_score_improvement,
+                config=self.config,
+                locked_context_fields=list(self.locked_context_fields),
+            )
+        else:
+            campaign_report = resume
+            campaign = resume.campaign
+            policy = campaign_resume_policy(resume)
+            prepare_campaign_resume(resume)
+        campaign_report.planner = "handoff" if handoff else "auto"
+        campaign_idea = campaign.idea
+        save_checkpoint = checkpoint or (lambda _report: None)
         self.last_campaign_report = campaign_report
+        root_hypothesis = root_hypothesis_of(campaign_report)
+        first_iteration = max(1, campaign_report.current_iteration)
+        autonomous = campaign_idea == AUTONOMOUS_CAMPAIGN_IDEA
         owns_progress = not self.live_progress.active
         if owns_progress:
             self.live_progress.start(
@@ -1796,15 +1894,29 @@ class AlphaResearchOrchestrator:
                     + f"{policy.max_rounds} rounds"
                 ),
             )
-        root_hypothesis: HypothesisSpec | None = None
-        seen_expression_hashes: set[str] = set()
-        campaign_candidate_ids: set[str] = set()
-        best_candidate_id: str | None = None
-        best_score: float | None = None
-        accepted_round: int | None = None
+        seen_expression_hashes = {
+            item.expression_hash
+            for report in campaign_report.rounds
+            for item in report.compiled
+        }
+        campaign_candidate_ids = {
+            item.candidate.id
+            for report in campaign_report.rounds
+            for item in report.compiled
+        }
+        best_candidate_id = campaign.best_candidate_id
+        best_score = campaign.best_score
+        accepted_round = next(
+            (
+                report.run.iteration_number
+                for report in campaign_report.rounds
+                if any(item.accepted for item in report.evaluations)
+            ),
+            None,
+        )
 
         try:
-            for iteration in range(1, policy.max_rounds + 1):
+            for iteration in range(first_iteration, policy.max_rounds + 1):
                 remaining = (
                     policy.max_total_simulations - campaign.simulations_used
                 )
@@ -1814,7 +1926,25 @@ class AlphaResearchOrchestrator:
                     break
                 campaign_report.current_iteration = iteration
                 batch_size = min(policy.batch_size, remaining)
-                spare = CAMPAIGN_SPARE_CANDIDATES
+                if handoff and written_round is None:
+                    campaign_report.waiting_for_round = True
+                    self._touch_campaign(campaign)
+                    save_checkpoint(campaign_report)
+                    if owns_progress:
+                        self.live_progress.complete(
+                            f"Campaign is waiting for round {iteration} to be "
+                            f"written; {campaign.simulations_used} simulations "
+                            "used so far"
+                        )
+                    return campaign_report
+                if handoff and len(written_round.candidates) > batch_size:
+                    raise ValueError(
+                        f"the written round has {len(written_round.candidates)} "
+                        f"candidates; round {iteration} allows {batch_size}"
+                    )
+                # A written round runs exactly as reviewed: no spare
+                # candidates and no automatic sign flips or smoothing.
+                spare = 0 if handoff else CAMPAIGN_SPARE_CANDIDATES
                 self.live_progress.update(
                     phase="planning",
                     detail=(
@@ -1831,96 +1961,104 @@ class AlphaResearchOrchestrator:
                     alphas_generated=0,
                     accepted=0,
                 )
-                planner = AlphaResearchPlanner(
-                    self.catalog,
-                    self.repository,
-                    config=self.config,
-                    locked_context_fields=self.locked_context_fields,
-                    model=self.model,
-                    candidate_budget=batch_size + spare,
-                )
-                planning_input = (
-                    campaign_idea
-                    if iteration == 1
-                    else self._campaign_iteration_prompt(
-                        campaign_report,
-                        root_hypothesis,
-                        batch_size=batch_size,
-                        spare_candidates=spare,
-                        best_candidate_id=best_candidate_id,
-                        seen_expression_hashes=seen_expression_hashes,
-                    )
-                )
-                planning_diagnostics: dict[str, Any] = {}
-                try:
-                    if iteration == 1 and autonomous:
-                        planned_proposal = planner.plan_autonomously()
-                    elif iteration == 1:
-                        planned_proposal = planner.plan(planning_input)
-                    else:
-                        planned_proposal = planner.plan(
-                            planning_input,
-                            campaign_round=True,
-                        )
-                    planning_diagnostics = planner.last_diagnostics
-                except PlanningExhaustedError as first_error:
-                    retry_batch_size = min(
-                        batch_size,
-                        max(2, batch_size // 2),
-                    )
-                    self.live_progress.update(
-                        phase="planning_recovery",
-                        detail=(
-                            f"Round {iteration} planning exhausted; retrying "
-                            f"once with {retry_batch_size} candidates"
-                        ),
-                        candidates_total=retry_batch_size,
-                        simulations_total=retry_batch_size,
-                    )
-                    retry_planner = AlphaResearchPlanner(
+                if handoff:
+                    planned_proposal = written_round
+                    written_round = None
+                    planning_diagnostics: dict[str, Any] = {
+                        "planner": "handoff",
+                        "author": self.model,
+                    }
+                else:
+                    planner = AlphaResearchPlanner(
                         self.catalog,
                         self.repository,
                         config=self.config,
                         locked_context_fields=self.locked_context_fields,
                         model=self.model,
-                        candidate_budget=retry_batch_size + spare,
+                        candidate_budget=batch_size + spare,
                     )
-                    try:
-                        planned_proposal = retry_planner.plan(
-                            None if iteration == 1 and autonomous else planning_input,
-                            recovery_evidence=first_error.evidence_context,
-                            campaign_round=iteration > 1,
+                    planning_input = (
+                        campaign_idea
+                        if iteration == 1
+                        else self._campaign_iteration_prompt(
+                            campaign_report,
+                            root_hypothesis,
+                            batch_size=batch_size,
+                            spare_candidates=spare,
+                            best_candidate_id=best_candidate_id,
+                            seen_expression_hashes=seen_expression_hashes,
                         )
-                        batch_size = retry_batch_size
-                        planning_diagnostics = retry_planner.last_diagnostics
-                    except PlanningExhaustedError as retry_error:
-                        failure = {
-                            "iteration": iteration,
-                            "status": "PLANNING_EXHAUSTED",
-                            "initial_candidate_budget": batch_size,
-                            "retry_candidate_budget": retry_batch_size,
-                            "first_attempt": first_error.diagnostics,
-                            "retry_attempt": retry_error.diagnostics,
-                            "error": retry_error.reason,
-                        }
-                        campaign_report.planning_failures.append(failure)
-                        logger.warning(
-                            "Skipping campaign round %s after bounded "
-                            "planning recovery failed: %s",
-                            iteration,
-                            retry_error,
+                    )
+                    planning_diagnostics = {}
+                    try:
+                        if iteration == 1 and autonomous:
+                            planned_proposal = planner.plan_autonomously()
+                        elif iteration == 1:
+                            planned_proposal = planner.plan(planning_input)
+                        else:
+                            planned_proposal = planner.plan(
+                                planning_input,
+                                campaign_round=True,
+                            )
+                        planning_diagnostics = planner.last_diagnostics
+                    except PlanningExhaustedError as first_error:
+                        retry_batch_size = min(
+                            batch_size,
+                            max(2, batch_size // 2),
                         )
                         self.live_progress.update(
-                            phase="planning_skipped",
+                            phase="planning_recovery",
                             detail=(
-                                f"Skipped campaign round {iteration}: bounded "
-                                "planning and one recovery attempt failed"
+                                f"Round {iteration} planning exhausted; retrying "
+                                f"once with {retry_batch_size} candidates"
                             ),
-                            candidates_total=0,
-                            simulations_total=0,
+                            candidates_total=retry_batch_size,
+                            simulations_total=retry_batch_size,
                         )
-                        self._touch_campaign(campaign)
-                        continue
+                        retry_planner = AlphaResearchPlanner(
+                            self.catalog,
+                            self.repository,
+                            config=self.config,
+                            locked_context_fields=self.locked_context_fields,
+                            model=self.model,
+                            candidate_budget=retry_batch_size + spare,
+                        )
+                        try:
+                            planned_proposal = retry_planner.plan(
+                                None if iteration == 1 and autonomous else planning_input,
+                                recovery_evidence=first_error.evidence_context,
+                                campaign_round=iteration > 1,
+                            )
+                            batch_size = retry_batch_size
+                            planning_diagnostics = retry_planner.last_diagnostics
+                        except PlanningExhaustedError as retry_error:
+                            failure = {
+                                "iteration": iteration,
+                                "status": "PLANNING_EXHAUSTED",
+                                "initial_candidate_budget": batch_size,
+                                "retry_candidate_budget": retry_batch_size,
+                                "first_attempt": first_error.diagnostics,
+                                "retry_attempt": retry_error.diagnostics,
+                                "error": retry_error.reason,
+                            }
+                            campaign_report.planning_failures.append(failure)
+                            logger.warning(
+                                "Skipping campaign round %s after bounded "
+                                "planning recovery failed: %s",
+                                iteration,
+                                retry_error,
+                            )
+                            self.live_progress.update(
+                                phase="planning_skipped",
+                                detail=(
+                                    f"Skipped campaign round {iteration}: bounded "
+                                    "planning and one recovery attempt failed"
+                                ),
+                                candidates_total=0,
+                                simulations_total=0,
+                            )
+                            self._touch_campaign(campaign)
+                            continue
                 planning_size = batch_size + spare
                 proposal = constrain_planner_proposal(
                     planned_proposal,
@@ -1953,19 +2091,24 @@ class AlphaResearchOrchestrator:
                         default_parent_id=best_candidate_id,
                         valid_parent_ids=campaign_candidate_ids,
                     )
-                    proposal = self._inject_negative_sharpe_sign_flip(
-                        proposal,
-                        campaign_report,
-                        iteration=iteration,
-                        batch_size=planning_size,
-                    )
-                    proposal = self._inject_turnover_smoothing(
-                        proposal,
-                        campaign_report,
-                        iteration=iteration,
-                        batch_size=planning_size,
-                    )
+                    if not handoff:
+                        proposal = self._inject_negative_sharpe_sign_flip(
+                            proposal,
+                            campaign_report,
+                            iteration=iteration,
+                            batch_size=planning_size,
+                        )
+                        proposal = self._inject_turnover_smoothing(
+                            proposal,
+                            campaign_report,
+                            iteration=iteration,
+                            batch_size=planning_size,
+                        )
 
+                campaign_report.reserved_simulations = min(
+                    batch_size, len(proposal.candidates)
+                )
+                save_checkpoint(campaign_report)
                 try:
                     report = self.execute_proposal(
                         campaign_idea,
@@ -1984,6 +2127,7 @@ class AlphaResearchOrchestrator:
                     # Every candidate failed local validation, so nothing
                     # was simulated. Keep the errors as feedback and replan
                     # in the next round instead of ending the campaign.
+                    campaign_report.reserved_simulations = 0
                     campaign_report.rounds.append(failed_round)
                     campaign_report.planning_failures.append(
                         {
@@ -2033,6 +2177,7 @@ class AlphaResearchOrchestrator:
                 campaign.simulations_used += (
                     report.simulation_attempts or len(report.compiled)
                 )
+                campaign_report.reserved_simulations = 0
 
                 ranked = sorted(
                     (
@@ -2130,6 +2275,13 @@ class AlphaResearchOrchestrator:
             if (
                 partial_round is not None
                 and partial_round.run.campaign_id == campaign.id
+                and partial_round.failure_phase in {"grounding", "compiling"}
+            ):
+                # Nothing reached BRAIN, so nothing was spent.
+                campaign_report.reserved_simulations = 0
+            if (
+                partial_round is not None
+                and partial_round.run.campaign_id == campaign.id
                 and all(
                     item.run.id != partial_round.run.id
                     for item in campaign_report.rounds
@@ -2140,6 +2292,54 @@ class AlphaResearchOrchestrator:
             if owns_progress:
                 self.live_progress.fail(str(exc))
             raise
+
+    def check_written_round(
+        self,
+        proposal: ResearchProposal,
+        *,
+        resume: CampaignReport | None = None,
+    ) -> tuple[list[CompiledCandidate], dict[str, str]]:
+        """Compile a written round exactly as it would run, without BRAIN.
+
+        Returns the compiled candidates and an error per rejected name.
+        """
+
+        root = root_hypothesis_of(resume)
+        prepared = self._prepare_campaign_proposal(
+            proposal,
+            root or proposal.hypothesis,
+            iteration=2 if root else 1,
+            batch_size=len(proposal.candidates),
+        )
+        prepared = self._apply_locked_context(prepared)
+        compiler = FastExprCompiler(
+            operators=self.catalog.operators,
+            fields=self.catalog.fields,
+            policy=self.policy,
+        )
+        tested = {
+            item.expression_hash
+            for report in (resume.rounds if resume else [])
+            if not report.partial
+            for item in report.compiled
+        }
+        compiled: list[CompiledCandidate] = []
+        errors: dict[str, str] = {}
+        for candidate in prepared.candidates:
+            repaired, _ = compiler.repair_redundant_vector_reducers(candidate)
+            try:
+                item = compiler.compile(repaired)
+            except ExpressionValidationError as exc:
+                errors[candidate.name] = str(exc)
+                continue
+            if item.expression_hash in tested:
+                errors[candidate.name] = (
+                    "already tested in this campaign, or repeated in this round"
+                )
+                continue
+            tested.add(item.expression_hash)
+            compiled.append(item)
+        return compiled, errors
 
     def discover_campaign(
         self,

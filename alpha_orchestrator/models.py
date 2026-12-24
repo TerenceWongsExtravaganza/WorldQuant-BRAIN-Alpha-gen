@@ -629,6 +629,16 @@ class CampaignReport(BaseModel):
     rounds: list[ResearchReport] = Field(default_factory=list)
     planning_failures: list[dict[str, Any]] = Field(default_factory=list)
     current_iteration: int = Field(default=0, ge=0)
+    # Which planner writes the rounds: the built-in LLM or a handoff file.
+    planner: Literal["auto", "handoff"] = "auto"
+    waiting_for_round: bool = False
+    # Simulations a started round may have spent before it was interrupted.
+    # They are charged to the budget when the campaign is resumed.
+    reserved_simulations: int = Field(default=0, ge=0)
+    minimum_score_improvement: Optional[float] = None
+    # The run configuration, so a resumed campaign keeps its region and so on.
+    config: Optional[BrainConfig] = None
+    locked_context_fields: list[str] = Field(default_factory=list)
     report_generated_at: Optional[datetime] = None
     failure_phase: Optional[str] = None
     error_type: Optional[str] = None

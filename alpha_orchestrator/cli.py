@@ -12,15 +12,22 @@ from uuid import uuid4
 
 from .catalog import CatalogService
 from .env import load_dotenv
+from .fastexpr import FastExprCompiler
+from .handoff import (
+    HandoffError,
+    brief_path,
+    load_round,
+    render_brief,
+    round_path,
+)
 from .llm import agent_api_key_available
-from .manager import AlphaResearchOrchestrator
+from .manager import AlphaResearchOrchestrator, prepare_campaign_resume
 from .models import (
     BrainConfig,
     CampaignPolicy,
     CampaignReport,
     CampaignStatus,
     ResearchCampaign,
-    ResearchProposal,
     ResearchReport,
     ResearchRun,
     RunStatus,
@@ -29,6 +36,8 @@ from .models import (
 from .progress import ResearchProgressNotifier
 from .repository import repository_from_env
 
+
+PLANNER_MODES = ("auto", "handoff")
 
 STRUCTURAL_DEFAULTS = {
     "instrument_type": "EQUITY",
@@ -278,7 +287,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "iteratively improve controlled implementations of one hypothesis"
         ),
     )
-    campaign_parser.add_argument("idea")
+    campaign_parser.add_argument(
+        "idea", nargs="?",
+        help="the idea to test; not needed with --round or --resume",
+    )
     _add_campaign_arguments(campaign_parser)
 
     campaign_discover_parser = subparsers.add_parser(
@@ -373,6 +385,25 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _add_campaign_arguments(campaign_parser: argparse.ArgumentParser) -> None:
+    campaign_parser.add_argument(
+        "--planner",
+        choices=PLANNER_MODES,
+        help=(
+            "who writes each round: auto calls the model in .env, handoff "
+            "waits for a written round file (default: ALPHA_PLANNER, or auto)"
+        ),
+    )
+    campaign_parser.add_argument(
+        "--round",
+        type=Path,
+        dest="round_file",
+        help="written round to run now (implies --planner handoff)",
+    )
+    campaign_parser.add_argument(
+        "--resume",
+        metavar="CAMPAIGN",
+        help="continue a waiting or interrupted campaign: its ID or campaign.json",
+    )
     campaign_parser.add_argument("--simulate", action="store_true")
     campaign_parser.add_argument("--offline", action="store_true")
     campaign_parser.add_argument("--model")
@@ -437,14 +468,233 @@ def _write_campaign_report(
     report: CampaignReport,
     output: Path | None,
 ) -> Path:
-    path = (
-        output
-        or Path("research_runs")
-        / "campaigns"
-        / report.campaign.id
-        / "campaign.json"
-    )
+    path = output or _campaign_path(report.campaign.id)
     return _write_json_report(report, path)
+
+
+def _campaign_path(campaign_id: str) -> Path:
+    return Path("research_runs") / "campaigns" / campaign_id / "campaign.json"
+
+
+def _load_campaign(value: str) -> tuple[CampaignReport, Path]:
+    """Read a saved campaign from its ID, folder or campaign.json path."""
+
+    path = Path(value)
+    if path.is_dir():
+        path = path / "campaign.json"
+    if not path.is_file():
+        path = _campaign_path(value)
+    if not path.is_file():
+        raise HandoffError(f"no saved campaign found for {value!r}")
+    report = CampaignReport.model_validate_json(path.read_text(encoding="utf-8"))
+    return report, path
+
+
+def _planner_mode(
+    args: argparse.Namespace,
+    resume: CampaignReport | None,
+) -> str:
+    """--round and --planner win, then the resumed campaign, then ALPHA_PLANNER."""
+
+    if args.round_file is not None:
+        if args.planner == "auto":
+            raise HandoffError("--round needs --planner handoff")
+        return "handoff"
+    mode = (
+        args.planner
+        or (resume.planner if resume is not None else None)
+        or os.environ.get("ALPHA_PLANNER", "").strip().lower()
+        or "auto"
+    )
+    if mode not in PLANNER_MODES:
+        raise HandoffError(
+            f"ALPHA_PLANNER must be one of {', '.join(PLANNER_MODES)}, not {mode!r}"
+        )
+    return mode
+
+
+def _run_campaign(args: argparse.Namespace, catalog: CatalogService) -> int:
+    """Run a campaign with either planner, or check a written round."""
+
+    resume: CampaignReport | None = None
+    orchestrator: AlphaResearchOrchestrator | None = None
+    report_path: Path | None = args.output
+    phase = "preflight"
+    try:
+        if args.resume:
+            resume, saved_path = _load_campaign(args.resume)
+            report_path = report_path or saved_path
+            prepare_campaign_resume(resume)
+        mode = _planner_mode(args, resume)
+        idea = getattr(args, "idea", None)
+        if resume is None and args.command == "campaign" and not (
+            idea or args.round_file
+        ):
+            raise HandoffError("campaign needs an idea, --round or --resume")
+        if mode == "auto" and not agent_api_key_available():
+            raise RuntimeError(
+                "ALPHA_AGENT_API_KEY or OPENAI_API_KEY is required for "
+                "manager-agent planning"
+            )
+        batch_size = resume.campaign.batch_size if resume else args.batch_size
+        config = (resume.config if resume else None) or _config(args)
+        locked = (
+            tuple(resume.locked_context_fields)
+            if resume
+            else _locked_context_fields(args)
+        )
+        policy = SimulationPolicy.from_env(max_candidates_per_run=batch_size)
+
+        written = None
+        author = args.model
+        round_file = args.round_file
+        if mode == "handoff":
+            if round_file is None and resume is not None:
+                expected = round_path(
+                    saved_path.parent, max(1, resume.current_iteration)
+                )
+                round_file = expected if expected.is_file() else None
+                if round_file is None:
+                    print(f"Waiting for {expected.resolve()}")
+                    print(f"Brief: {brief_path(expected.parent, resume.current_iteration)}")
+                    return 0
+            if round_file is not None:
+                written, file_author = load_round(
+                    round_file,
+                    config=config,
+                    compiler=FastExprCompiler(
+                        operators=catalog.operators,
+                        fields=catalog.fields,
+                        policy=policy,
+                    ),
+                    report=resume,
+                )
+                author = author or file_author
+            author = author or "handoff"
+
+        phase = "setup"
+        # A written round is checked before signing in to BRAIN, so mistakes
+        # cost nothing.
+        orchestrator_options = dict(
+            catalog=catalog,
+            config=config,
+            policy=policy,
+            model=author,
+            locked_context_fields=locked,
+        )
+        if written is not None:
+            if len(written.candidates) > batch_size:
+                raise HandoffError(
+                    f"the round has {len(written.candidates)} candidates; "
+                    f"the batch size is {batch_size}"
+                )
+            checker = AlphaResearchOrchestrator(
+                repository=None,  # checking stores nothing
+                **orchestrator_options,
+            )
+            compiled, errors = checker.check_written_round(written, resume=resume)
+            print(f"Hypothesis: {written.hypothesis.title}")
+            for item in compiled:
+                print(f"  ok   {item.candidate.name}: {item.fastexpr}")
+            for name, error in errors.items():
+                print(f"  FIX  {name}: {error}")
+            if errors:
+                raise HandoffError(
+                    f"{len(errors)} of {len(written.candidates)} candidates "
+                    "need fixing; nothing was simulated"
+                )
+        if mode == "handoff" and not args.simulate and written is not None:
+            print("All candidates compile. Nothing was simulated.")
+            return 0
+
+        catalog.session = (
+            None if mode == "handoff" and written is None else _session(args.offline)
+        )
+        orchestrator = AlphaResearchOrchestrator(
+            repository=repository_from_env(),
+            **orchestrator_options,
+        )
+
+        def checkpoint(report: CampaignReport) -> None:
+            path = _write_campaign_report(report, report_path)
+            if round_file is not None and not report.waiting_for_round:
+                # Keep the round next to its results, so an interrupted
+                # campaign finds it again.
+                kept = round_path(path.parent, report.current_iteration)
+                if kept.resolve() != round_file.resolve():
+                    kept.write_bytes(round_file.read_bytes())
+
+        # Without a written round, handoff mode only creates the campaign and
+        # its brief, so it does not need --simulate.
+        campaign_report = orchestrator.run_campaign(
+            idea,
+            simulate=args.simulate or (mode == "handoff" and written is None),
+            campaign_policy=CampaignPolicy(
+                batch_size=args.batch_size,
+                max_rounds=args.max_rounds,
+                max_total_simulations=args.max_total_simulations,
+                stop_after_stalled_rounds=args.stop_after_stalled_rounds,
+                confirmation_rounds=args.confirmation_rounds,
+                minimum_score_improvement=args.minimum_score_improvement,
+            ),
+            planner_mode=mode,
+            written_round=written,
+            resume=resume,
+            checkpoint=checkpoint,
+        )
+    except Exception as exc:
+        failed = orchestrator.last_campaign_report if orchestrator else None
+        if failed is None and (resume is not None or args.round_file is not None):
+            # Nothing ran: a saved campaign is untouched and can be resumed,
+            # and a written round can be fixed and tried again.
+            print(f"Campaign not {'resumed' if resume else 'started'}: {exc}")
+            return 1
+        if failed is None:
+            failed = _failed_campaign_report(args, exc, phase=phase)
+        else:
+            failed.campaign.status = CampaignStatus.FAILED
+            failed.campaign.error = str(exc)
+            failed.campaign.updated_at = datetime.now(timezone.utc)
+            failed.campaign.stop_reason = (
+                failed.campaign.stop_reason or "campaign execution failed"
+            )
+            failed.failure_phase = failed.failure_phase or "campaign"
+            failed.error_type = failed.error_type or type(exc).__name__
+            failed.partial = True
+        failure_path = _write_campaign_report(failed, report_path)
+        print(f"Research run failed: {exc}")
+        print(f"Report: {failure_path.resolve()}")
+        return 1
+
+    campaign_path = _write_campaign_report(campaign_report, report_path)
+    campaign = campaign_report.campaign
+    print(f"Campaign status: {campaign.status}")
+    print(f"Rounds completed: {campaign.rounds_completed}")
+    print(f"Current iteration: {campaign_report.current_iteration}")
+    print(f"Simulations: {campaign.simulations_used}")
+    print(f"Planning rounds skipped: {len(campaign_report.planning_failures)}")
+    print(f"Best candidate: {campaign.best_candidate_id or 'none'}")
+    print(f"Stop reason: {campaign.stop_reason or 'none'}")
+    if campaign_report.waiting_for_round:
+        iteration = campaign_report.current_iteration
+        folder = campaign_path.parent
+        brief = brief_path(folder, iteration)
+        brief.write_text(
+            render_brief(
+                campaign_report,
+                iteration=iteration,
+                batch_size=min(
+                    campaign.batch_size,
+                    campaign.max_total_simulations - campaign.simulations_used,
+                ),
+                folder=folder,
+            ),
+            encoding="utf-8",
+        )
+        print(f"Waiting for round {iteration}: {round_path(folder, iteration)}")
+        print(f"Brief: {brief.resolve()}")
+    print(f"Report: {campaign_path.resolve()}")
+    return 0
 
 
 def _command_idea(args: argparse.Namespace) -> str:
@@ -758,36 +1008,23 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(output, indent=2))
         return 0
 
+    if args.command in {"campaign", "campaign-discover"}:
+        return _run_campaign(args, catalog)
+
     if (
-        args.command in {
-            "research",
-            "discover",
-            "campaign",
-            "campaign-discover",
-        }
+        args.command in {"research", "discover"}
         and not agent_api_key_available()
     ):
         error = RuntimeError(
             "ALPHA_AGENT_API_KEY or OPENAI_API_KEY is required for "
             "manager-agent planning"
         )
-        if args.command in {"campaign", "campaign-discover"}:
-            failure_report = _failed_campaign_report(
-                args,
-                error,
-                phase="preflight",
-            )
-            failure_path = _write_campaign_report(
-                failure_report,
-                args.output,
-            )
-        else:
-            failure_report = _failed_research_report(
-                args,
-                error,
-                phase="preflight",
-            )
-            failure_path = _write_report(failure_report, args.output)
+        failure_report = _failed_research_report(
+            args,
+            error,
+            phase="preflight",
+        )
+        failure_path = _write_report(failure_report, args.output)
         print(f"Research run failed: {error}")
         print(f"Report: {failure_path.resolve()}")
         return 1
@@ -801,11 +1038,7 @@ def main(argv: list[str] | None = None) -> int:
             repository=repository_from_env(),
             config=config,
             policy=SimulationPolicy.from_env(
-                max_candidates_per_run=getattr(
-                    args,
-                    "max_candidates",
-                    getattr(args, "batch_size", 8),
-                )
+                max_candidates_per_run=getattr(args, "max_candidates", 8)
             ),
             model=getattr(args, "model", None),
             locked_context_fields=_locked_context_fields(args),
@@ -814,60 +1047,14 @@ def main(argv: list[str] | None = None) -> int:
             report = orchestrator.plan_and_run(args.idea, simulate=args.simulate)
         elif args.command == "discover":
             report = orchestrator.discover_and_run(simulate=args.simulate)
-        elif args.command in {"campaign", "campaign-discover"}:
-            campaign_policy = CampaignPolicy(
-                batch_size=args.batch_size,
-                max_rounds=args.max_rounds,
-                max_total_simulations=args.max_total_simulations,
-                stop_after_stalled_rounds=args.stop_after_stalled_rounds,
-                confirmation_rounds=args.confirmation_rounds,
-                minimum_score_improvement=args.minimum_score_improvement,
-            )
-            if args.command == "campaign-discover":
-                campaign_report = orchestrator.discover_campaign(
-                    simulate=args.simulate,
-                    campaign_policy=campaign_policy,
-                )
-            else:
-                campaign_report = orchestrator.run_campaign(
-                    args.idea,
-                    simulate=args.simulate,
-                    campaign_policy=campaign_policy,
-                )
-            campaign_path = _write_campaign_report(
-                campaign_report,
-                args.output,
-            )
-            print(f"Campaign status: {campaign_report.campaign.status}")
-            print(
-                "Rounds completed: "
-                f"{campaign_report.campaign.rounds_completed}"
-            )
-            print(
-                "Current iteration: "
-                f"{campaign_report.current_iteration}"
-            )
-            print(
-                "Simulations: "
-                f"{campaign_report.campaign.simulations_used}"
-            )
-            print(
-                "Planning rounds skipped: "
-                f"{len(campaign_report.planning_failures)}"
-            )
-            print(
-                "Best candidate: "
-                f"{campaign_report.campaign.best_candidate_id or 'none'}"
-            )
-            print(
-                "Stop reason: "
-                f"{campaign_report.campaign.stop_reason or 'none'}"
-            )
-            print(f"Report: {campaign_path.resolve()}")
-            return 0
         else:
-            proposal = ResearchProposal.model_validate_json(
-                args.proposal.read_text(encoding="utf-8")
+            proposal, _ = load_round(
+                args.proposal,
+                config=config,
+                compiler=FastExprCompiler(
+                    operators=catalog.operators,
+                    fields=catalog.fields,
+                ),
             )
             report = orchestrator.execute_proposal(
                 args.idea,
@@ -875,56 +1062,24 @@ def main(argv: list[str] | None = None) -> int:
                 simulate=args.simulate,
             )
     except Exception as exc:
-        if args.command in {"campaign", "campaign-discover"}:
-            failure_report = (
-                orchestrator.last_campaign_report
-                if orchestrator is not None
-                else None
-            )
-            if failure_report is None:
-                failure_report = _failed_campaign_report(
-                    args,
-                    exc,
-                    phase="setup",
-                )
-            else:
-                failure_report.campaign.status = CampaignStatus.FAILED
-                failure_report.campaign.error = str(exc)
-                failure_report.campaign.updated_at = datetime.now(timezone.utc)
-                failure_report.campaign.stop_reason = (
-                    failure_report.campaign.stop_reason
-                    or "campaign execution failed"
-                )
-                failure_report.failure_phase = (
-                    failure_report.failure_phase or "campaign"
-                )
-                failure_report.error_type = (
-                    failure_report.error_type or type(exc).__name__
-                )
-                failure_report.partial = True
-            failure_path = _write_campaign_report(
-                failure_report,
-                args.output,
+        failure_report = (
+            orchestrator.last_report
+            if orchestrator is not None
+            else None
+        )
+        if failure_report is None:
+            failure_report = _failed_research_report(
+                args,
+                exc,
+                phase="setup",
             )
         else:
-            failure_report = (
-                orchestrator.last_report
-                if orchestrator is not None
-                else None
+            failure_report = _ensure_failed_research_report(
+                failure_report,
+                exc,
+                phase="execution",
             )
-            if failure_report is None:
-                failure_report = _failed_research_report(
-                    args,
-                    exc,
-                    phase="setup",
-                )
-            else:
-                failure_report = _ensure_failed_research_report(
-                    failure_report,
-                    exc,
-                    phase="execution",
-                )
-            failure_path = _write_report(failure_report, args.output)
+        failure_path = _write_report(failure_report, args.output)
         print(f"Research run failed: {exc}")
         print(f"Report: {failure_path.resolve()}")
         return 1
