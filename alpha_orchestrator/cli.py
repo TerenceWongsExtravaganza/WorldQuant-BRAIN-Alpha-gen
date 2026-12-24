@@ -225,6 +225,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "--max-dataset-users", type=float, default=None,
         help="skip datasets used by more BRAIN users than this (crowded data)",
     )
+    volume_parser.add_argument(
+        "--no-crowding-retest", action="store_true",
+        help="do not retest near misses under CROWDING neutralization",
+    )
+    volume_parser.add_argument(
+        "--screen-power-pool", action="store_true",
+        help=(
+            "only list saved results that fit BRAIN's Power Pool rules "
+            "(no sign-in, no simulations)"
+        ),
+    )
     volume_parser.add_argument("--min-coverage", type=float, default=0.6)
     volume_parser.add_argument("--seed", type=int, default=0)
     volume_parser.add_argument(
@@ -802,13 +813,14 @@ def _run_volume(args: argparse.Namespace) -> int:
         seed=args.seed,
         max_dataset_users=args.max_dataset_users,
         underutilized_only=args.underutilized_only,
+        crowding_retest=not args.no_crowding_retest,
     )
     output_dir = args.output_dir or Path("research_runs") / "volume" / (
         f"{config.region.lower()}_{config.universe.lower()}_d{config.delay}"
     )
     catalog = CatalogService()
     # A dry run stays offline unless a refresh was asked for.
-    if not args.dry_run or args.refresh_fields:
+    if not (args.dry_run or args.screen_power_pool) or args.refresh_fields:
         catalog.session = _session(False)
         wanted = set(args.datasets) | set(args.partner_datasets)
         if args.refresh_fields and not wanted:
@@ -841,6 +853,21 @@ def _run_volume(args: argparse.Namespace) -> int:
             dataset.id: dataset.user_count or 0 for dataset in catalog.datasets
         },
     )
+    if args.screen_power_pool:
+        if not runner.results_path.exists():
+            print(f"No saved results in {output_dir}")
+            return 1
+        for row in runner.screen_power_pool():
+            warnings = ", ".join(row["power_pool"]["warnings"]) or "none"
+            print(
+                f"{row['alpha_id']}  Sharpe {row['sharpe']}  "
+                f"warnings: {warnings}  {row['fastexpr']}"
+            )
+        print(
+            f"Saved to {runner.power_pool_path}. Check Power Pool correlation "
+            "(below 0.5) and the active theme on BRAIN before submitting."
+        )
+        return 0
     if not runner.fields:
         print(
             "No fields match. With --underutilized-only, run once with "
@@ -860,7 +887,8 @@ def _run_volume(args: argparse.Namespace) -> int:
         return 0
     summary = runner.run()
     print(json.dumps({k: summary[k] for k in (
-        "simulations_used", "with_metrics", "passing", "compile_skipped_this_run"
+        "simulations_used", "with_metrics", "passing", "power_pool_candidates",
+        "compile_skipped_this_run"
     )}, indent=2))
     print(f"Summary: {runner.summary_path.resolve()}")
     return 0

@@ -152,6 +152,16 @@ class DiagnosisTests(unittest.TestCase):
         advice = diagnose(decision("c", sharpe=1.1, fitness=0.6), outcome("c", "x"))
         self.assertTrue(any("fitness is low" in item for item in advice))
 
+    def test_sub_universe_failure_blames_small_stocks(self):
+        advice = " ".join(
+            diagnose(
+                decision("c", sharpe=1.4),
+                outcome("c", "x", [{"name": "LOW_SUB_UNIVERSE_SHARPE", "result": "FAIL"}]),
+            )
+        )
+        self.assertIn("smaller, less liquid stocks", advice)
+        self.assertNotIn("large names", advice)
+
     def test_factor_exposure_and_thin_coverage_are_named(self):
         decided = decision("c", sharpe=0.9, fitness=0.8, turnover=0.1)
         decided.metrics.update(
