@@ -1,5 +1,5 @@
 -- Durable, idempotent generation counters and Telegram delivery checkpoints.
--- Apply after supabase_simulation_settings.sql.
+-- Apply after 03_simulation_settings.sql.
 
 begin;
 

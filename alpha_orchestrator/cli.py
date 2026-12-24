@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -29,12 +30,35 @@ from .progress import ResearchProgressNotifier
 from .repository import repository_from_env
 
 
+STRUCTURAL_DEFAULTS = {
+    "instrument_type": "EQUITY",
+    "region": "USA",
+    "universe": "TOP3000",
+    "delay": 1,
+}
+
+
+def _locked_context_fields(args: argparse.Namespace) -> tuple[str, ...]:
+    """Structural settings the user passed explicitly on the command line."""
+
+    return tuple(
+        name
+        for name in STRUCTURAL_DEFAULTS
+        if getattr(args, name, None) is not None
+    )
+
+
+def _structural(args: argparse.Namespace, name: str):
+    value = getattr(args, name, None)
+    return STRUCTURAL_DEFAULTS[name] if value is None else value
+
+
 def _config(args: argparse.Namespace) -> BrainConfig:
     return BrainConfig(
-        instrument_type=args.instrument_type,
-        region=args.region,
-        universe=args.universe,
-        delay=args.delay,
+        instrument_type=_structural(args, "instrument_type"),
+        region=_structural(args, "region"),
+        universe=_structural(args, "universe"),
+        delay=_structural(args, "delay"),
         decay=args.decay,
         neutralization=args.neutralization,
         truncation=args.truncation,
@@ -47,10 +71,29 @@ def _config(args: argparse.Namespace) -> BrainConfig:
 
 
 def _add_config_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--instrument-type", default="EQUITY")
-    parser.add_argument("--region", default="USA")
-    parser.add_argument("--universe", default="TOP3000")
-    parser.add_argument("--delay", type=int, choices=(0, 1), default=1)
+    # Structural settings default to EQUITY/USA/TOP3000/delay 1. Passing any
+    # of them explicitly locks it: the planner may not change it.
+    parser.add_argument(
+        "--instrument-type",
+        type=str.upper,
+        help="lock the instrument type (default EQUITY); see `regions`",
+    )
+    parser.add_argument(
+        "--region",
+        type=str.upper,
+        help="lock the region, e.g. USA, CHN, EUR, ASI, GLB; see `regions`",
+    )
+    parser.add_argument(
+        "--universe",
+        type=str.upper,
+        help="lock the universe (default TOP3000); see `regions`",
+    )
+    parser.add_argument(
+        "--delay",
+        type=int,
+        choices=(0, 1),
+        help="lock the delay (default 1)",
+    )
     parser.add_argument("--decay", type=int, default=0)
     parser.add_argument("--neutralization", default="INDUSTRY")
     parser.add_argument("--truncation", type=float, default=0.08)
@@ -61,17 +104,138 @@ def _add_config_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-trade", choices=("ON", "OFF"), default="OFF")
 
 
+# Utility commands that wrap the standalone helper scripts. Their own parsers
+# own the options, so everything after the command name is forwarded as-is.
+# This keeps one entry point for the whole workflow without duplicating flags.
+DELEGATED_COMMANDS: dict[str, tuple[str, str]] = {
+    "refresh-operators": (
+        "generate_operator_reference",
+        "fetch the operators enabled for your BRAIN account into "
+        "brain_operators_reference.md",
+    ),
+    "fetch-fields": (
+        "dataset_fields",
+        "cache one dataset's fields under Fields/ (e.g. fetch-fields news18)",
+    ),
+    "telegram": (
+        "telegram_bot",
+        "check or test the Telegram bot (telegram check | send MESSAGE)",
+    ),
+    "smoke-test": (
+        "run_test_simulation",
+        "simulate one fixed alpha end to end to prove the pipeline works",
+    ),
+}
+
+
+def _run_delegated(command: str, argv: list[str]) -> int:
+    import importlib
+
+    module_name, _ = DELEGATED_COMMANDS[command]
+    module = importlib.import_module(module_name)
+    return module.main(argv)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Hypothesis-first WorldQuant BRAIN alpha orchestrator"
+        description="Hypothesis-first WorldQuant BRAIN alpha orchestrator",
+        epilog=(
+            "Typical order: doctor -> refresh-operators -> research --offline "
+            "-> research --simulate -> campaign. See README.md."
+        ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser(
+        "doctor",
+        help="show which workflow stages this machine can run (no network)",
+    )
+    subparsers.add_parser(
+        "regions",
+        help=(
+            "list the instrument types, regions, delays and universes your "
+            "BRAIN account can simulate (signs in to BRAIN)"
+        ),
+    )
+    volume_parser = subparsers.add_parser(
+        "volume",
+        help=(
+            "high-volume mode: expand templates across fields and keep every "
+            "BRAIN slot busy (no LLM; resumable)"
+        ),
+    )
+    _add_config_arguments(volume_parser)
+    volume_parser.add_argument(
+        "--max-simulations", type=int, required=True,
+        help="hard cap on BRAIN simulations, retries included",
+    )
+    volume_parser.add_argument(
+        "--output-dir", type=Path, default=None,
+        help="results folder; reuse it to resume (default research_runs/volume/<region>)",
+    )
+    volume_parser.add_argument(
+        "--datasets", nargs="*", default=[],
+        help="only use fields from these dataset IDs (fetched if not cached)",
+    )
+    volume_parser.add_argument(
+        "--partner-datasets", nargs="*", default=[],
+        help="where {z} fields in templates come from (fetched if not cached)",
+    )
+    volume_parser.add_argument(
+        "--partners", type=int, default=3,
+        help="how many {y} fields to pair with each {x} (default 3)",
+    )
+    volume_parser.add_argument(
+        "--templates", type=Path, default=None,
+        help="JSON list of templates with {x} field, {d} window, {g} group slots",
+    )
+    volume_parser.add_argument("--windows", nargs="*", type=int, default=None)
+    volume_parser.add_argument("--groups", nargs="*", default=None)
+    volume_parser.add_argument(
+        "--neutralizations", nargs="*", type=str.upper, default=None,
+        help="simulate each expression under each of these",
+    )
+    volume_parser.add_argument("--decays", nargs="*", type=int, default=None)
+    volume_parser.add_argument(
+        "--batch-size", type=int, default=10, choices=range(1, 11), metavar="1-10",
+        help="alphas per BRAIN request (1 sends each alone, for regions that refuse batches)",
+    )
+    volume_parser.add_argument("--max-fields", type=int, default=200)
+    volume_parser.add_argument(
+        "--underutilized-only", action="store_true",
+        help="use only fields BRAIN tags underutilized (needs --refresh-fields once)",
+    )
+    volume_parser.add_argument(
+        "--refresh-fields", action="store_true",
+        help="re-download every dataset used, to update usage counts and tags",
+    )
+    volume_parser.add_argument(
+        "--max-dataset-users", type=float, default=None,
+        help="skip datasets used by more BRAIN users than this (crowded data)",
+    )
+    volume_parser.add_argument("--min-coverage", type=float, default=0.6)
+    volume_parser.add_argument("--seed", type=int, default=0)
+    volume_parser.add_argument(
+        "--recheck-correlations", action="store_true",
+        help="only retry correlation checks that timed out (no simulations)",
+    )
+    volume_parser.add_argument(
+        "--dry-run", action="store_true",
+        help="compile and count the queue without signing in to BRAIN",
+    )
+    for name, (_, help_text) in DELEGATED_COMMANDS.items():
+        subparsers.add_parser(name, help=help_text, add_help=False)
 
     inspect_parser = subparsers.add_parser(
         "inspect-catalog",
         help="show parsed local catalog counts",
     )
     inspect_parser.add_argument("--fields-root", type=Path)
+
+    operators_parser = subparsers.add_parser(
+        "operators", help="show what every operator takes and returns"
+    )
+    operators_parser.add_argument("--output", type=Path)
 
     search_parser = subparsers.add_parser("search", help="search a local catalog")
     search_parser.add_argument("kind", choices=("datasets", "fields", "operators"))
@@ -352,9 +516,140 @@ def _ensure_failed_research_report(
     return report
 
 
-def main() -> int:
-    load_dotenv()
-    args = _build_parser().parse_args()
+def _run_volume(args: argparse.Namespace) -> int:
+    from .catalog import CatalogService
+    from .fastexpr import FastExprCompiler
+    from .volume import DEFAULT_GROUPS, DEFAULT_TEMPLATES, DEFAULT_WINDOWS, VolumeRunner, VolumeSettings
+
+    config = _config(args)
+    templates = list(DEFAULT_TEMPLATES)
+    if args.templates:
+        templates = json.loads(args.templates.read_text(encoding="utf-8"))
+    settings = VolumeSettings(
+        config=config,
+        templates=templates,
+        windows=args.windows or list(DEFAULT_WINDOWS),
+        groups=args.groups or list(DEFAULT_GROUPS),
+        neutralizations=args.neutralizations or [],
+        decays=args.decays or [],
+        dataset_ids=args.datasets,
+        partner_dataset_ids=args.partner_datasets,
+        partners_per_field=args.partners,
+        max_simulations=args.max_simulations,
+        max_fields=args.max_fields,
+        min_coverage=args.min_coverage,
+        seed=args.seed,
+        max_dataset_users=args.max_dataset_users,
+        underutilized_only=args.underutilized_only,
+    )
+    output_dir = args.output_dir or Path("research_runs") / "volume" / (
+        f"{config.region.lower()}_{config.universe.lower()}_d{config.delay}"
+    )
+    catalog = CatalogService()
+    # A dry run stays offline unless a refresh was asked for.
+    if not args.dry_run or args.refresh_fields:
+        catalog.session = _session(False)
+        wanted = set(args.datasets) | set(args.partner_datasets)
+        if args.refresh_fields and not wanted:
+            wanted = {
+                item.dataset_id
+                for item in catalog.fields
+                if (item.instrument_type, item.region, item.universe, item.delay)
+                == (config.instrument_type, config.region, config.universe, config.delay)
+            }
+        for dataset_id in sorted(wanted):
+            catalog.ensure_dataset_fields(
+                dataset_id, config, force=args.refresh_fields
+            )
+    policy = SimulationPolicy.from_env()
+    if args.batch_size != policy.max_multi_simulation_size:
+        policy = SimulationPolicy.model_construct(
+            **{**policy.model_dump(), "max_multi_simulation_size": args.batch_size}
+        )
+    compiler = FastExprCompiler(
+        operators=catalog.operators, fields=catalog.fields, policy=policy
+    )
+    runner = VolumeRunner(
+        session=catalog.session,
+        compiler=compiler,
+        fields=catalog.fields,
+        settings=settings,
+        output_dir=output_dir,
+        policy=policy,
+        dataset_users={
+            dataset.id: dataset.user_count or 0 for dataset in catalog.datasets
+        },
+    )
+    if not runner.fields:
+        print(
+            "No fields match. With --underutilized-only, run once with "
+            "--refresh-fields so the cached fields carry BRAIN's tag."
+        )
+        return 1
+    if args.dry_run:
+        valid = 0
+        for text, variant in runner.queue(set()):
+            if runner._compile(text, variant) is not None:
+                valid += 1
+        print(f"Fields: {len(runner.fields)}; templates: {len(templates)}")
+        print(f"Expressions that compile: {valid}")
+        return 0
+    if args.recheck_correlations:
+        print(json.dumps(runner.recheck_pending_correlations(), indent=2))
+        return 0
+    summary = runner.run()
+    print(json.dumps({k: summary[k] for k in (
+        "simulations_used", "with_metrics", "passing", "compile_skipped_this_run"
+    )}, indent=2))
+    print(f"Summary: {runner.summary_path.resolve()}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    env_loaded = load_dotenv()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in DELEGATED_COMMANDS:
+        return _run_delegated(argv[0], argv[1:])
+    args = _build_parser().parse_args(argv)
+
+    if args.command == "regions":
+        import ace_lib as ace
+
+        session = ace.start_session()
+        frame = ace.get_instrument_type_region_delay(
+            session,
+            settings_options=ace.get_simulation_setting_schema(session),
+        )
+        if frame.empty:
+            print("BRAIN returned no simulation contexts for this account.")
+            return 1
+        print("Pass these to research, discover, campaign or campaign-discover,")
+        print("for example: --region CHN --universe TOP2000U --delay 1\n")
+        for _, row in frame.sort_values(
+            ["InstrumentType", "Region", "Delay"]
+        ).iterrows():
+            universes = ", ".join(str(value) for value in row["Universe"])
+            print(
+                f"{row['InstrumentType']:<8} {row['Region']:<5} "
+                f"delay {row['Delay']}  universes: {universes}"
+            )
+        return 0
+
+    if args.command == "doctor":
+        from .doctor import render, run_checks
+
+        doctor_catalog = CatalogService()
+        print(
+            render(
+                run_checks(
+                    env_loaded=env_loaded,
+                    count_operators=lambda: len(doctor_catalog.operators),
+                    count_fields=lambda: len(doctor_catalog.fields),
+                )
+            )
+        )
+        return 0
+
     catalog = CatalogService(
         fields_root=args.fields_root if hasattr(args, "fields_root") else None,
     )
@@ -371,6 +666,17 @@ def main() -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.command == "operators":
+        from .operator_spec import render_operator_table
+
+        table = render_operator_table(catalog.operators)
+        if args.output:
+            args.output.write_text(table, encoding="utf-8")
+            print(f"Wrote {args.output}")
+        else:
+            print(table)
         return 0
 
     if args.command == "search":
@@ -438,6 +744,9 @@ def main() -> int:
         print(json.dumps(results, indent=2))
         return 0
 
+    if args.command == "volume":
+        return _run_volume(args)
+
     if args.command == "progress":
         repository = repository_from_env()
         counters = repository.get_generation_counters()
@@ -499,6 +808,7 @@ def main() -> int:
                 )
             ),
             model=getattr(args, "model", None),
+            locked_context_fields=_locked_context_fields(args),
         )
         if args.command == "research":
             report = orchestrator.plan_and_run(args.idea, simulate=args.simulate)

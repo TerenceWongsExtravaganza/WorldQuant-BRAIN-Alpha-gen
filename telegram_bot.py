@@ -263,9 +263,9 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    args = _build_parser().parse_args()
+    args = _build_parser().parse_args(argv)
 
     try:
         bot = BrainTelegramBot(TelegramBotConfig.from_env())

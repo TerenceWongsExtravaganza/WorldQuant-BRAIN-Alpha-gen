@@ -201,6 +201,7 @@ def parse_field_catalog(path: Path) -> tuple[DatasetRecord, list[FieldRecord]]:
                 alpha_count=_number(metric("Alphas generated")),
                 coverage=_number(metric("Coverage")),
                 value_score=_number(metric("Value score")),
+                underutilized={"yes": True, "no": False}.get(metric("Underutilized")),
                 source_file=str(path),
             )
         )
@@ -304,7 +305,9 @@ class CatalogService:
     ) -> None:
         self.operators_path = Path(operators_path)
         if fields_root is None:
-            self.fields_root = Path("Fields") if Path("Fields").is_dir() else Path("fields")
+            from dataset_fields import default_fields_root
+
+            self.fields_root = default_fields_root()
         else:
             self.fields_root = Path(fields_root)
         self.session = session

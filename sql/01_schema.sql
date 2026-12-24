@@ -3,7 +3,7 @@
 -- Run this migration with the Supabase SQL editor or an authenticated
 -- Supabase migration tool. The local orchestrator uses a service-role key.
 -- No anon/authenticated policies are intentionally created.
--- Apply supabase_research_memory.sql immediately after this base migration.
+-- Apply 02_research_memory.sql immediately after this base migration.
 
 begin;
 

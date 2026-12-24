@@ -1,5 +1,5 @@
 -- Move full simulation outcomes to compressed cold archives.
--- Apply after supabase_progress_counter_fix.sql.
+-- Apply after 05_progress_counter_fix.sql.
 
 begin;
 

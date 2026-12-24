@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 RAW_ARCHIVE_BUCKET = "research-raw-results"
 RAW_ARCHIVE_MAX_BYTES = 10 * 1024 * 1024
 CAMPAIGN_MIGRATION_PATH = (
-    Path(__file__).resolve().parents[1] / "supabase_campaigns.sql"
+    Path(__file__).resolve().parents[1] / "sql" / "08_campaigns.sql"
 )
 
 

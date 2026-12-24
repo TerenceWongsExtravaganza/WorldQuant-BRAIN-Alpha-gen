@@ -116,6 +116,8 @@ DEFAULT_SESSION_FILE = os.path.join(
     "platform-brain-session.json",
 )
 MIN_REUSABLE_SESSION_SECONDS = 60
+# Re-ask BRAIN for the session expiry only within this many seconds of it.
+SESSION_RECHECK_MARGIN_SECONDS = 300
 DEFAULT_PERSONA_AUTH_TIMEOUT_SECONDS = 600
 DEFAULT_PERSONA_POLL_SECONDS = 5
 DOCUMENTATION_SESSION_PATH = Path("/absolute/private/path")
@@ -472,12 +474,45 @@ def check_session_timeout(s: SingleSession) -> int:
     """
 
     authentication_url = brain_api_url + "/authentication"
-    try:
-        result = s.get(authentication_url).json()["token"]["expiry"]
-        logger.debug(f"Session (ID: {id(s)}) timeout check result: {result}")
-        return result
-    except Exception:
-        return 0
+    # A rate-limited or flaky answer is not an expired session: treating it
+    # as one forced a needless re-login (and a biometric prompt) while many
+    # simulation threads were polling. Retry those; only a 401/403 or a
+    # readable expiry decides.
+    empty_answers = 0
+    for attempt in range(5):
+        try:
+            response = s.get(authentication_url)
+        except Exception as exc:
+            logger.warning("Session check failed (%s); retrying", exc)
+            time.sleep(2 * (attempt + 1))
+            continue
+        if response.status_code in (401, 403):
+            return 0
+        # A logged-out session gets 204 with an empty body; twice in a row
+        # is taken as logged out rather than a glitch.
+        if response.status_code == 204:
+            empty_answers += 1
+            if empty_answers >= 2:
+                return 0
+            time.sleep(1)
+            continue
+        try:
+            result = response.json()["token"]["expiry"]
+            logger.debug(f"Session (ID: {id(s)}) timeout check result: {result}")
+            return result
+        except Exception:
+            retry_after = response.headers.get("Retry-After")
+            try:
+                wait = float(retry_after) if retry_after else 2.0 * (attempt + 1)
+            except ValueError:
+                wait = 2.0 * (attempt + 1)
+            logger.warning(
+                "Session check returned status %s without an expiry; retrying in %.0fs",
+                response.status_code,
+                wait,
+            )
+            time.sleep(min(max(wait, 0.5), 30))
+    return 0
 
 
 def generate_alpha(
@@ -589,7 +624,19 @@ def check_session_and_relogin(s: SingleSession) -> SingleSession:
     and then tries again. The function then returns the new session object.
     """
     with s.get_relogin_lock():
-        if check_session_timeout(s) < MIN_REUSABLE_SESSION_SECONDS:
+        # Every alpha's stats call comes through here; asking BRAIN each time
+        # (dozens of calls a second at full concurrency) gets rate-limited.
+        # Reuse the expiry BRAIN last reported until it is near.
+        known_until = getattr(s, "_known_valid_until", 0.0)
+        if known_until - time.monotonic() > SESSION_RECHECK_MARGIN_SECONDS:
+            return s
+        remaining = check_session_timeout(s)
+        if remaining >= MIN_REUSABLE_SESSION_SECONDS:
+            try:
+                s._known_valid_until = time.monotonic() + float(remaining)
+            except (TypeError, ValueError, AttributeError):
+                pass
+        if remaining < MIN_REUSABLE_SESSION_SECONDS:
             logger.debug("Session has less than %s seconds remaining", MIN_REUSABLE_SESSION_SECONDS)
             try:
                 s = start_session(force_relogin=True)
@@ -643,7 +690,11 @@ def simulation_progress(
     simulation_progress_url = simulate_response.headers["Location"]
     error_flag = False
     retry_count = 0
+    deadline = time.monotonic() + SIMULATION_TIMEOUT_SECONDS
     while True:
+        if time.monotonic() > deadline:
+            logger.error(f"Simulation {simulation_progress_url} never finished; giving up")
+            return {"completed": False, "result": {}}
         simulation_progress_response = s.get(simulation_progress_url)
         if simulation_progress_response.status_code // 100 != 2:
             logger.error(
@@ -735,10 +786,24 @@ def multisimulation_progress(
 
     simulation_progress_url = simulate_response.headers["Location"]
     error_flag = False
+    failures = 0
+    deadline = time.monotonic() + SIMULATION_TIMEOUT_SECONDS
     while True:
+        if time.monotonic() > deadline:
+            logger.error(f"Multi-simulation {simulation_progress_url} never finished; giving up")
+            return {"completed": False, "result": {}}
         simulation_progress_response = s.get(simulation_progress_url)
         if simulation_progress_response.status_code // 100 != 2:
+            # Give up on a batch BRAIN keeps erroring on instead of hanging.
+            failures += 1
+            if failures > 3:
+                logger.error(
+                    f"Multi-simulation {simulation_progress_url} failed, "
+                    f"status {simulation_progress_response.status_code}"
+                )
+                return {"completed": False, "result": {}}
             time.sleep(30)
+            continue
         if simulation_progress_response.headers.get("Retry-After", 0) == 0:
             if simulation_progress_response.json().get("status", "ERROR") == "ERROR":
                 error_flag = True
@@ -774,7 +839,69 @@ def multisimulation_progress(
     return {"completed": True, "result": children_list}
 
 
-def get_prod_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
+CORRELATION_TIMEOUT_SECONDS = 180.0
+# BRAIN occasionally never finishes a simulation. Batches of 10 normally take
+# 2 to 9 minutes; past this limit the batch is given up as unresolved.
+SIMULATION_TIMEOUT_SECONDS = 1500.0
+
+
+class CorrelationTimeout(Exception):
+    """BRAIN kept answering "retry later" past the correlation time limit."""
+
+
+def _poll_correlation(s: SingleSession, url: str, timeout: float | None = None):
+    """GET a correlation endpoint, honouring Retry-After, up to a time limit.
+
+    BRAIN can answer "try again in 1 second" for hours, so an unbounded loop
+    can freeze a whole run. Raises CorrelationTimeout when the limit passes.
+    """
+
+    limit = CORRELATION_TIMEOUT_SECONDS if timeout is None else timeout
+    deadline = time.monotonic() + limit
+    server_errors = 0
+    while True:
+        result = s.get(url)
+        retry_after = result.headers.get("Retry-After")
+        if result.status_code == 429 and not retry_after:
+            retry_after = "5"
+        if result.status_code >= 500 and not retry_after:
+            # BRAIN outages answer 500; back off rather than read an error
+            # page as "no correlation".
+            server_errors += 1
+            retry_after = str(min(2 ** server_errors, 30))
+        if not retry_after:
+            break
+        try:
+            wait = max(float(retry_after), 0.5)
+        except ValueError:
+            wait = 1.0
+        if time.monotonic() + wait > deadline:
+            raise CorrelationTimeout(f"no answer from {url} within {limit:.0f} seconds")
+        time.sleep(wait)
+    # Only a real JSON answer with a records list counts as a result.
+    try:
+        body = result.json()
+    except ValueError:
+        body = None
+    if result.status_code != 200 or not isinstance(body, dict) or "records" not in body:
+        raise CorrelationTimeout(
+            f"unusable answer from {url} (status {result.status_code})"
+        )
+    return result
+
+
+def get_daily_pnl(s: SingleSession, alpha_id: str, timeout: float | None = None) -> pd.Series:
+    """Daily PnL for an alpha, with the same time limit as correlation calls."""
+
+    body = _poll_correlation(
+        s, brain_api_url + "/alphas/" + alpha_id + "/recordsets/daily-pnl", timeout
+    ).json()
+    columns = [item["name"] for item in body["schema"]["properties"]]
+    frame = pd.DataFrame(body["records"], columns=columns)
+    return pd.to_numeric(frame["pnl"], errors="coerce").fillna(0.0)
+
+
+def get_prod_corr(s: SingleSession, alpha_id: str, timeout: float | None = None) -> pd.DataFrame:
     """
     Retrieve the production correlation data for a specific alpha.
 
@@ -789,12 +916,9 @@ def get_prod_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
         requests.exceptions.RequestException: If there's an error in the API request.
     """
 
-    while True:
-        result = s.get(brain_api_url + "/alphas/" + alpha_id + "/correlations/prod")
-        if "retry-after" in result.headers:
-            time.sleep(float(result.headers["Retry-After"]))
-        else:
-            break
+    result = _poll_correlation(
+        s, brain_api_url + "/alphas/" + alpha_id + "/correlations/prod", timeout
+    )
     if result.json().get("records", 0) == 0:
         logger.warning(f"Failed to get production correlation for alpha_id {alpha_id}. {result.json()}")
         return pd.DataFrame()
@@ -806,7 +930,9 @@ def get_prod_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
     return prod_corr_df
 
 
-def check_prod_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7) -> pd.DataFrame:
+def check_prod_corr_test(
+    s: SingleSession, alpha_id: str, threshold: float = 0.7, timeout: float | None = None
+) -> pd.DataFrame:
     """
     Check if the alpha's production correlation passes a specified threshold.
 
@@ -822,7 +948,13 @@ def check_prod_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7
         requests.exceptions.RequestException: If there's an error in the API request.
     """
 
-    prod_corr_df = get_prod_corr(s, alpha_id)
+    try:
+        prod_corr_df = get_prod_corr(s, alpha_id, timeout)
+    except CorrelationTimeout as exc:
+        logger.warning("%s", exc)
+        return pd.DataFrame(
+            [{"name": "PROD_CORRELATION", "result": "PENDING", "limit": threshold, "value": None, "alpha_id": alpha_id}]
+        )
     if prod_corr_df.empty:
         result = [
             {
@@ -847,7 +979,7 @@ def check_prod_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7
     return pd.DataFrame(result)
 
 
-def get_self_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
+def get_self_corr(s: SingleSession, alpha_id: str, timeout: float | None = None) -> pd.DataFrame:
     """
     Retrieve the self-correlation data for a specific alpha.
 
@@ -862,16 +994,11 @@ def get_self_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
         requests.exceptions.RequestException: If there's an error in the API request.
     """
 
-    while True:
-        result = s.get(brain_api_url + "/alphas/" + alpha_id + "/correlations/self")
-        if "retry-after" in result.headers:
-            time.sleep(float(result.headers["Retry-After"]))
-        else:
-            break
-    if result.json().get("records", 0) == 0:
-        logger.warning(f"Failed to get self correlation for alpha_id {alpha_id}. {result.json()}")
-        return pd.DataFrame()
-
+    result = _poll_correlation(
+        s, brain_api_url + "/alphas/" + alpha_id + "/correlations/self", timeout
+    )
+    # An empty records list means no other alphas of yours to compare with:
+    # a genuine pass. Unusable answers were already raised as timeouts.
     records_len = len(result.json()["records"])
     if records_len == 0:
         logger.warning(f"No self correlation for alpha_id {alpha_id}")
@@ -885,7 +1012,9 @@ def get_self_corr(s: SingleSession, alpha_id: str) -> pd.DataFrame:
     return self_corr_df
 
 
-def check_self_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7) -> pd.DataFrame:
+def check_self_corr_test(
+    s: SingleSession, alpha_id: str, threshold: float = 0.7, timeout: float | None = None
+) -> pd.DataFrame:
     """
     Check if the alpha's self-correlation passes a specified threshold.
 
@@ -901,7 +1030,13 @@ def check_self_corr_test(s: SingleSession, alpha_id: str, threshold: float = 0.7
         requests.exceptions.RequestException: If there's an error in the API request.
     """
 
-    self_corr_df = get_self_corr(s, alpha_id)
+    try:
+        self_corr_df = get_self_corr(s, alpha_id, timeout)
+    except CorrelationTimeout as exc:
+        logger.warning("%s", exc)
+        return pd.DataFrame(
+            [{"name": "SELF_CORRELATION", "result": "PENDING", "limit": threshold, "value": None, "alpha_id": alpha_id}]
+        )
     if self_corr_df.empty:
         result = [
             {
@@ -1253,7 +1388,9 @@ def simulate_alpha_list_multi(
     Raises:
         requests.exceptions.RequestException: If there's an error in the API requests.
     """
-    if (limit_of_multi_simulations < 2) or (limit_of_multi_simulations > 10):
+    # 1 is allowed: each alpha is then sent on its own (simulate_multi_alpha
+    # falls back to a single simulation), for regions that refuse batches.
+    if (limit_of_multi_simulations < 1) or (limit_of_multi_simulations > 10):
         logger.warning("Limit of multi-simulation should be 2..10, will be set to 10")
         limit_of_multi_simulations = 10
     if (limit_of_concurrent_simulations < 1) or (limit_of_concurrent_simulations > 8):

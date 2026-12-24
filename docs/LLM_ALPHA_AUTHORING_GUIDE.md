@@ -290,7 +290,7 @@ does not submit alphas.
 
 ## Storage contract
 
-The SQL migration is `supabase_schema.sql`. The main lineage is:
+The SQL migration is `sql/01_schema.sql`. The main lineage is:
 
 ```text
 research_runs
@@ -310,7 +310,7 @@ remain on `simulations`. If Storage is unavailable, the trusted runner uses a
 local `0600` gzip archive. RLS is enabled and no public policies are created.
 Only trusted local code holding the Supabase service-role key may write results.
 
-Apply `supabase_research_memory.sql` after the base schema. It adds:
+Apply `sql/02_research_memory.sql` after the base schema. It adds:
 
 ```text
 taxonomy_terms
@@ -321,11 +321,11 @@ research_area_scorecards
 search_research_memory(...)
 ```
 
-Apply `supabase_simulation_settings.sql`, then
-`supabase_progress_notifications.sql` and `supabase_progress_counter_fix.sql`.
-Apply `supabase_storage_optimization.sql`; it adds the cold-archive pointer and
+Apply `sql/03_simulation_settings.sql`, then
+`sql/04_progress_notifications.sql` and `sql/05_progress_counter_fix.sql`.
+Apply `sql/06_storage_optimization.sql`; it adds the cold-archive pointer and
 integrity columns used by the repository. Finally apply
-`supabase_native_embeddings.sql` and deploy the private `research-embed` Edge
+`sql/07_native_embeddings.sql` and deploy the private `research-embed` Edge
 Function for 384-dimensional Supabase `gte-small` retrieval. The settings migration
 normalizes candidate settings, stores settings evidence on research memory,
 and adds:
@@ -351,19 +351,19 @@ construction overlap, self-correlation, and production correlation.
 Refresh an account-specific operator catalog:
 
 ```bash
-.venv/bin/python generate_operator_reference.py
+.venv/bin/python run_alpha_research.py refresh-operators
 ```
 
 Retrieve/cache a dataset:
 
 ```bash
-.venv/bin/python dataset_fields.py news18
+.venv/bin/python run_alpha_research.py fetch-fields news18
 ```
 
 Run the deterministic smoke test:
 
 ```bash
-.venv/bin/python run_test_simulation.py
+.venv/bin/python run_alpha_research.py smoke-test
 ```
 
 Plan from cached catalogs without BRAIN simulation:

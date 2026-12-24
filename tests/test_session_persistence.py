@@ -78,7 +78,8 @@ class SessionPersistenceTests(unittest.TestCase):
             self.assertEqual(saved_path, session_file)
             self.assertTrue(loaded)
             self.assertEqual(restored.cookies.get("t"), "session-token")
-            self.assertEqual(stat.S_IMODE(session_file.stat().st_mode), 0o600)
+            if os.name != "nt":  # Windows has no owner-only mode bits.
+                self.assertEqual(stat.S_IMODE(session_file.stat().st_mode), 0o600)
 
     def test_start_session_reuses_valid_saved_session(self):
         session = requests.Session()
@@ -156,3 +157,70 @@ class SessionPersistenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionTimeoutCheckTests(unittest.TestCase):
+    def test_rate_limited_check_is_retried_not_treated_as_expired(self):
+        import ace_lib as ace
+
+        class Response:
+            def __init__(self, status, body, headers=None):
+                self.status_code = status
+                self._body = body
+                self.headers = headers or {}
+
+            def json(self):
+                if self._body is None:
+                    raise ValueError("no json")
+                return self._body
+
+        answers = [
+            Response(429, None, {"Retry-After": "1"}),
+            Response(200, {"token": {"expiry": 9000}}),
+        ]
+
+        class Session:
+            def get(self, url):
+                return answers.pop(0)
+
+        with patch.object(ace.time, "sleep"):
+            self.assertEqual(ace.check_session_timeout(Session()), 9000)
+
+    def test_unauthorized_means_expired(self):
+        import ace_lib as ace
+
+        class Session:
+            def get(self, url):
+                return type("R", (), {"status_code": 401, "headers": {}})()
+
+        self.assertEqual(ace.check_session_timeout(Session()), 0)
+
+
+class SessionExpiryCacheTests(unittest.TestCase):
+    def test_known_expiry_is_reused_instead_of_asking_each_time(self):
+        import threading
+
+        import ace_lib as ace
+
+        class Session:
+            calls = 0
+            _lock = threading.Lock()
+
+            def get_relogin_lock(self):
+                return self._lock
+
+        session = Session()
+        with patch.object(ace, "check_session_timeout", return_value=3600) as check:
+            for _ in range(50):
+                ace.check_session_and_relogin(session)
+        self.assertEqual(check.call_count, 1)
+
+    def test_repeated_204_means_logged_out(self):
+        import ace_lib as ace
+
+        class Session:
+            def get(self, url):
+                return type("R", (), {"status_code": 204, "headers": {}})()
+
+        with patch.object(ace.time, "sleep"):
+            self.assertEqual(ace.check_session_timeout(Session()), 0)

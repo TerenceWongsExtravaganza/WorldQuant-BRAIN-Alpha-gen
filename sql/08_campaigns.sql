@@ -1,5 +1,5 @@
 -- Persistent, iteration-safe lineage for hypothesis improvement campaigns.
--- Apply after supabase_schema.sql and the existing research-memory migrations.
+-- Apply after 01_schema.sql and the existing research-memory migrations.
 
 begin;
 

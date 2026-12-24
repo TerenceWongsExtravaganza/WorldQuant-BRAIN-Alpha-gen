@@ -18,6 +18,19 @@ import pandas as pd
 INDEX_FILENAME = ".field-cache-index.json"
 
 
+def default_fields_root() -> Path:
+    """Return the shared field-cache folder used by the CLI and catalog.
+
+    The committed cache lives in ``Fields/``. A legacy lowercase ``fields/``
+    folder is still honoured when it is the only one present, so existing
+    checkouts on case-sensitive file systems keep working.
+    """
+
+    if Path("Fields").is_dir() or not Path("fields").is_dir():
+        return Path("Fields")
+    return Path("fields")
+
+
 def _clean_text(value: Any) -> str:
     if value is None:
         return ""
@@ -64,6 +77,11 @@ def _format_number(value: Any) -> str:
         return f"{number:,.6g}"
     except (TypeError, ValueError):
         return cleaned
+
+
+def _format_flag(value: Any) -> str:
+    text = str(value).strip().lower()
+    return {"true": "yes", "false": "no"}.get(text, "Not reported")
 
 
 def _format_coverage(value: Any) -> str:
@@ -152,11 +170,11 @@ def find_cached_dataset_fields(
     region: str = "USA",
     universe: str = "TOP3000",
     delay: int = 1,
-    fields_root: Path | str = Path("fields"),
+    fields_root: Path | str | None = None,
 ) -> Optional[Path]:
     """Return a cached Markdown path without making any server requests."""
 
-    root = Path(fields_root)
+    root = Path(fields_root) if fields_root is not None else default_fields_root()
     key = _cache_key(dataset_id, instrument_type, region, universe, delay)
     relative_path = _read_index(root).get(key)
     if relative_path:
@@ -323,6 +341,7 @@ def render_dataset_fields_markdown(
                 f"- Alphas generated: {_format_number(_first_value(field, 'alphaCount'))}",
                 f"- Coverage: {_format_coverage(_first_value(field, 'coverage'))}",
                 f"- Value score: {_format_number(_first_value(field, 'valueScore'))}",
+                f"- Underutilized: {_format_flag(_first_value(field, 'underutilized'))}",
             ]
         )
 
@@ -347,7 +366,7 @@ def get_or_fetch_dataset_fields(
     region: str = "USA",
     universe: str = "TOP3000",
     delay: int = 1,
-    fields_root: Path | str = Path("fields"),
+    fields_root: Path | str | None = None,
     force: bool = False,
 ) -> tuple[Path, bool]:
     """Return a cached catalog or fetch, categorize, and save it.
@@ -361,7 +380,7 @@ def get_or_fetch_dataset_fields(
     if delay not in (0, 1):
         raise ValueError("delay must be 0 or 1")
 
-    root = Path(fields_root)
+    root = Path(fields_root) if fields_root is not None else default_fields_root()
     if not force:
         cached = find_cached_dataset_fields(
             dataset_id,
@@ -437,14 +456,14 @@ def get_or_fetch_dataset_fields(
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Cache BRAIN fields under fields/<category>/<dataset-name>/"
+        description="Cache BRAIN fields under Fields/<category>/<dataset-name>/"
     )
     parser.add_argument("dataset_id", help="BRAIN dataset ID, for example news18")
     parser.add_argument("--instrument-type", default="EQUITY")
     parser.add_argument("--region", default="USA")
     parser.add_argument("--universe", default="TOP3000")
     parser.add_argument("--delay", type=int, choices=(0, 1), default=1)
-    parser.add_argument("--fields-root", type=Path, default=Path("fields"))
+    parser.add_argument("--fields-root", type=Path, default=None)
     parser.add_argument(
         "--force",
         action="store_true",
@@ -453,8 +472,8 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    args = _build_parser().parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
     try:
         path, fetched = get_or_fetch_dataset_fields(
             args.dataset_id,

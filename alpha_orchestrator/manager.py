@@ -15,6 +15,16 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from .brain import BrainExecutor, DeterministicEvaluator
+from .campaign_feedback import (
+    SMOOTHING_WINDOWS,
+    cost_sensitive_region_note,
+    direction_warning,
+    grounded_catalog,
+    refinement_parents,
+    refinement_slots,
+    result_rows,
+    sign_flip_sharpe_threshold,
+)
 from .catalog import CatalogService
 from .fastexpr import ExpressionValidationError, FastExprCompiler
 from .llm import AgentModelConfig
@@ -23,7 +33,10 @@ from .models import (
     CampaignPolicy,
     CampaignReport,
     CampaignStatus,
+    AlphaCandidate,
     EvaluationDecision,
+    EvaluationThresholds,
+    ExpressionNode,
     HypothesisSpec,
     ResearchCampaign,
     ResearchProposal,
@@ -37,6 +50,7 @@ from .models import (
     structural_settings_signature,
 )
 from .repository import ResearchRepository
+from .operator_spec import describe_operator
 from .progress import (
     LiveResearchProgressReporter,
     ResearchProgressNotifier,
@@ -96,6 +110,78 @@ Candidate diversity and uniqueness rules:
 - Before submitting, self-audit the canonical expression tree and complete
   settings of every candidate and remove exact duplicates.
 """.strip()
+
+CAMPAIGN_REFINEMENT_INSTRUCTIONS = """
+Campaign round rules (exploit and explore):
+- Candidate identity is the compiled FASTEXPR plus the complete simulation
+  settings. Every such pair must be unique within the round and must not
+  repeat any previously simulated expression.
+- The round has REFINE slots and EXPLORE slots; the user message states how
+  many of each and names the refinement parents.
+- REFINE slots improve a named parent in a targeted way that answers its
+  diagnosis: smoothing (ts_decay_linear, ts_mean), a different lookback with
+  an economic reason, ts_backfill for sparse data, rank/zscore/winsorize
+  normalization, group_rank or group_neutralize by industry or subindustry,
+  trade_when conditioning, or combining the parent with a second confirming
+  field. Close variants of a strong parent are allowed here; that is how
+  promising implementations are improved. Set parent_candidate_id to the
+  parent and variation_type to refine_promising.
+- EXPLORE slots test materially different measurements of the same thesis:
+  another field, dataset, or construction. Use replace_failed_proxy or
+  alternative_implementation.
+- Each candidate's variation_rationale must name the weakness it targets.
+- Use exactly one baseline candidate per expression. A one-setting
+  alternative must reuse a baseline expression from this round.
+""".strip()
+
+DISCOVERY_INSTRUCTIONS = """
+The application has already loaded the post-action lessons, account setting
+options, area scorecards, and an initial semantic search of prior research into
+your input. Do not call tools to reload that evidence. Apply the relevant
+lessons and use the database results to identify prior overlap, evidence
+strength, and potentially underexplored areas. Form exactly one falsifiable
+economic hypothesis. Once
+its likely research domain and mechanism are known, call
+get_simulation_setting_bundle once for the strongest classification context.
+Use its evidence together with the complete account setting contexts and
+constraints to create an explicit SettingsRecommendation. Then use the catalog
+tools in the selected simulation context to ground the hypothesis in exact
+dataset IDs, field IDs, field types, and operator signatures. Never invent a
+field, operator, or account setting. Retrieve fields before using them.
+
+Classify the hypothesis before simulation using orthogonal controlled fields:
+- asset_classes: equities
+- research_domains: macro, fundamentals, valuation, earnings, estimates,
+  news_sentiment, liquidity_flows, volatility, technical, corporate_actions,
+  alternative_data, or multi_factor
+- mechanisms: momentum, mean_reversion, surprise, information_diffusion,
+  quality, carry, relative_value, risk_premium, seasonality, or event_driven
+- catalysts: earnings_release, analyst_revision, macro_release,
+  corporate_action, news_event, or none
+
+Include a novelty_statement that names the closest retrieved research and
+explains the material difference. If no history exists, say so explicitly.
+
+Treat the supplied Configuration as the initial fallback, not a mandatory
+baseline. Select the hypothesis-fit baseline yourself from the exact
+account_setting_options: instrument_type/region/delay/universe must form one
+listed context, and every setting must satisfy its listed choices and numeric
+limits. Choose structural context based on where the hypothesis and required
+data make economic sense; choose neutralization, decay, truncation,
+pasteurization, nan_handling, and max_trade from comparable scorecard evidence
+when it is strong enough. If evidence is insufficient, use a clear
+mechanism-based rationale, prefer conservative values near the initial
+configuration, and label the evidence "insufficient". Never claim that an
+unsupported setting is historically superior. When catalog tools are called,
+pass the selected instrument_type, region, universe, and delay so retrieved
+fields match the recommendation.
+
+""".lstrip()
+
+# Extra candidates a campaign round plans beyond what it simulates, so one
+# that fails compilation or duplicates an earlier expression does not leave a
+# simulation slot empty. Unused spares are never simulated.
+CAMPAIGN_SPARE_CANDIDATES = 1
 
 PLANNING_EXHAUSTED_SENTINEL = "__ALPHA_PLANNING_EXHAUSTED__"
 SIMULATION_SETTING_FIELDS = (
@@ -767,6 +853,61 @@ def constrain_planner_proposal(
     )
 
 
+def _fit_injected_candidates(
+    proposal: ResearchProposal,
+    injected: list[AlphaCandidate],
+    batch_size: int,
+) -> ResearchProposal:
+    """Put deterministic candidates first and trim the planner's to fit.
+
+    Settings alternatives are dropped before baselines, and a baseline is
+    only dropped when no remaining alternative reuses its expression, so the
+    controlled-settings rules still hold after trimming.
+    """
+
+    planned = list(proposal.candidates)
+    room = max(0, batch_size - len(injected))
+    while len(planned) > room:
+        alternatives = [
+            index
+            for index, candidate in enumerate(planned)
+            if candidate.settings_role == "alternative"
+        ]
+        if alternatives:
+            planned.pop(alternatives[-1])
+            continue
+        planned.pop()
+    candidates = [*injected, *planned]
+    represented = {
+        settings_fingerprint(candidate.settings)
+        for candidate in candidates
+        if candidate.settings_role == "alternative"
+    }
+    recommendation = proposal.hypothesis.settings_recommendation
+    hypothesis = proposal.hypothesis.model_copy(
+        deep=True,
+        update={
+            "settings_recommendation": recommendation.model_copy(
+                deep=True,
+                update={
+                    "alternatives": [
+                        settings
+                        for settings in recommendation.alternatives
+                        if settings_fingerprint(settings) in represented
+                    ]
+                },
+            )
+        },
+    )
+    return ResearchProposal(
+        hypothesis=hypothesis,
+        candidates=[
+            candidate.model_copy(update={"hypothesis_id": hypothesis.id})
+            for candidate in candidates
+        ],
+    )
+
+
 def _finite_metric(metrics: dict[str, Any], name: str) -> float:
     try:
         value = float(metrics.get(name, 0.0))
@@ -801,10 +942,12 @@ class AlphaResearchPlanner:
         config: BrainConfig,
         model: str | None = None,
         candidate_budget: int = 8,
+        locked_context_fields: tuple[str, ...] = (),
     ) -> None:
         self.catalog = catalog
         self.repository = repository
         self.config = config
+        self.locked_context_fields = tuple(locked_context_fields)
         self.model = (
             model
             or os.environ.get("ALPHA_AGENT_MODEL")
@@ -819,10 +962,20 @@ class AlphaResearchPlanner:
         idea: str | None = None,
         *,
         recovery_evidence: str | None = None,
+        campaign_round: bool = False,
     ) -> ResearchProposal:
+        """Plan one proposal.
+
+        ``campaign_round`` marks a later campaign round. The thesis,
+        classification and structural context are already fixed by code and
+        the earlier rounds' grounded catalog is in ``idea``, so the planner
+        skips hypothesis discovery and spends its budget on implementations.
+        """
+
         from agents import Agent, RunConfig, Runner, function_tool
 
         autonomous = idea is None
+        campaign_round = campaign_round and not autonomous
         provider = AgentModelConfig.from_env(self.model)
         limits = PlannerLimits.from_env()
         started_at = monotonic()
@@ -872,7 +1025,7 @@ class AlphaResearchPlanner:
                 }
             ),
         )
-        area_scorecards = {
+        area_scorecards = {} if campaign_round else {
             dimension: ledger.request(
                 "get_research_area_scorecards",
                 {"dimension": dimension, "limit": 20},
@@ -888,7 +1041,7 @@ class AlphaResearchPlanner:
             for dimension in ("research_domain", "mechanism", "catalyst")
         }
         prior_research_query = _planning_memory_query(idea)
-        prior_research = ledger.request(
+        prior_research = "skipped: campaign refinement round" if campaign_round else ledger.request(
             "search_prior_research",
             {"query": prior_research_query, "limit": 10},
             limit=limits.max_vector_searches,
@@ -1020,7 +1173,10 @@ class AlphaResearchPlanner:
             categories: list[str],
             limit: int = 20,
         ) -> str:
-            """Search exact account-enabled REGULAR FASTEXPR operators."""
+            """Search exact account-enabled REGULAR FASTEXPR operators.
+
+            ``signature`` gives the kind of every input and of the output.
+            """
 
             bounded_limit = min(max(limit, 1), 40)
             normalized_categories = sorted(set(categories or []))
@@ -1033,7 +1189,7 @@ class AlphaResearchPlanner:
                 },
                 limit=limits.max_operator_searches,
                 loader=lambda: [
-                    record.model_dump(mode="json")
+                    describe_operator(record)
                     for record in catalog.search_operators(
                         query,
                         scope="REGULAR",
@@ -1143,6 +1299,18 @@ available catalog; never mistake absence of evidence for proof of opportunity.
 Do not ask the user for a topic. The hypothesis title must be a standalone
 research statement that clearly states the proposed effect.
 """.strip()
+        elif campaign_round:
+            research_origin_instructions = """
+This is a later round of an existing campaign. The economic thesis,
+direction, taxonomy, horizon, falsification conditions, and structural
+simulation context are fixed by code and will overwrite whatever you return
+for them, so copy them from the root hypothesis in the user message. Do not
+search prior research, review scorecards, or call
+get_simulation_setting_bundle. The user message lists the datasets, fields,
+and operators that already compiled in this campaign: use them directly.
+Call catalog tools only when a specific new field or operator is needed for a
+candidate. Spend the effort on better implementations.
+""".strip()
         else:
             research_origin_instructions = """
 A user supplied the starting research idea. Preserve its economic intent while
@@ -1151,6 +1319,33 @@ the core idea and review research_domain scorecards before committing to the
 hypothesis.
 """.strip()
 
+        if campaign_round:
+            discovery_instructions = """
+Use the best refinement parent's settings as the SettingsRecommendation
+baseline unless its diagnosis points at a setting, and keep the evidence
+label honest. Retrieve fields before using any field that is not already
+listed as grounded. Never invent a field, operator, or account setting.
+
+""".lstrip()
+            diversity_instructions = CAMPAIGN_REFINEMENT_INSTRUCTIONS
+        else:
+            discovery_instructions = DISCOVERY_INSTRUCTIONS
+            diversity_instructions = CANDIDATE_DIVERSITY_INSTRUCTIONS
+
+        if self.locked_context_fields:
+            locked = ", ".join(
+                f"{name}={getattr(config, name)}"
+                for name in self.locked_context_fields
+            )
+            discovery_instructions = (
+                "The user fixed these simulation settings: "
+                f"{locked}. Do not change them in any candidate, baseline, "
+                "or alternative, and pass them to every catalog tool call. "
+                "Choose the remaining structural settings (such as the "
+                "universe) only from contexts the account lists for them.\n\n"
+                + discovery_instructions
+            )
+
         instructions = f"""
 You are the manager for a hypothesis-first WorldQuant BRAIN alpha research run.
 Configuration: {config.model_dump_json()}.
@@ -1158,48 +1353,7 @@ Maximum candidates: {self.candidate_budget}.
 
 {research_origin_instructions}
 
-The application has already loaded the post-action lessons, account setting
-options, area scorecards, and an initial semantic search of prior research into
-your input. Do not call tools to reload that evidence. Apply the relevant
-lessons and use the database results to identify prior overlap, evidence
-strength, and potentially underexplored areas. Form exactly one falsifiable
-economic hypothesis. Once
-its likely research domain and mechanism are known, call
-get_simulation_setting_bundle once for the strongest classification context.
-Use its evidence together with the complete account setting contexts and
-constraints to create an explicit SettingsRecommendation. Then use the catalog
-tools in the selected simulation context to ground the hypothesis in exact
-dataset IDs, field IDs, field types, and operator signatures. Never invent a
-field, operator, or account setting. Retrieve fields before using them.
-
-Classify the hypothesis before simulation using orthogonal controlled fields:
-- asset_classes: equities
-- research_domains: macro, fundamentals, valuation, earnings, estimates,
-  news_sentiment, liquidity_flows, volatility, technical, corporate_actions,
-  alternative_data, or multi_factor
-- mechanisms: momentum, mean_reversion, surprise, information_diffusion,
-  quality, carry, relative_value, risk_premium, seasonality, or event_driven
-- catalysts: earnings_release, analyst_revision, macro_release,
-  corporate_action, news_event, or none
-
-Include a novelty_statement that names the closest retrieved research and
-explains the material difference. If no history exists, say so explicitly.
-
-Treat the supplied Configuration as the initial fallback, not a mandatory
-baseline. Select the hypothesis-fit baseline yourself from the exact
-account_setting_options: instrument_type/region/delay/universe must form one
-listed context, and every setting must satisfy its listed choices and numeric
-limits. Choose structural context based on where the hypothesis and required
-data make economic sense; choose neutralization, decay, truncation,
-pasteurization, nan_handling, and max_trade from comparable scorecard evidence
-when it is strong enough. If evidence is insufficient, use a clear
-mechanism-based rationale, prefer conservative values near the initial
-configuration, and label the evidence "insufficient". Never claim that an
-unsupported setting is historically superior. When catalog tools are called,
-pass the selected instrument_type, region, universe, and delay so retrieved
-fields match the recommendation.
-
-The SettingsRecommendation must contain a baseline, evidence label, evidence
+{discovery_instructions}The SettingsRecommendation must contain a baseline, evidence label, evidence
 summary, and rationale. It may declare at most two controlled alternatives.
 Each alternative must change exactly one tunable setting. For every alternative
 candidate, the proposal must contain a baseline candidate with the identical
@@ -1208,7 +1362,7 @@ when multiple alternatives test that expression; never duplicate that baseline.
 Set settings_role and settings_rationale on every candidate. Do not create a
 settings sweep.
 
-{CANDIDATE_DIVERSITY_INSTRUCTIONS}
+{diversity_instructions}
 
 Return a ResearchProposal. Build every expression as an ExpressionNode tree:
 - field: {{"kind":"field","field_id":"exact_id"}}
@@ -1218,7 +1372,10 @@ Return a ResearchProposal. Build every expression as an ExpressionNode tree:
 
 VECTOR fields must first be wrapped by an available vec_* operator. Use only
 REGULAR-scope operators returned by search_operators. MATRIX fields are already
-scalar matrices and must not be wrapped in vec_* operators. Check every
+scalar matrices and must not be wrapped in vec_* operators. Follow each
+operator's signature exactly: give arguments in its order, whole numbers for
+window, a group (never a number) for group, and constants for number, flag and
+text options. To set a later option, also give the ones before it. Check every
 retrieved field's exact type before building its expression. Prefer
 economically distinct candidates rather than parameter sweeps. Keep expression
 depth modest. Each candidate must explain its rationale. Leave hypothesis_id
@@ -1438,12 +1595,19 @@ class AlphaResearchOrchestrator:
         model: str | None = None,
         progress_notifier: ResearchProgressNotifier | None = None,
         live_progress: LiveResearchProgressReporter | None = None,
+        locked_context_fields: tuple[str, ...] = (),
     ) -> None:
         self.catalog = catalog
         self.repository = repository
         self.config = config or BrainConfig()
         self.policy = policy or SimulationPolicy.from_env()
         self.model = model
+        # Structural settings the user chose explicitly (for example
+        # --region CHN). The planner may not change them.
+        self.locked_context_fields = tuple(
+            name for name in locked_context_fields
+            if name in STRUCTURAL_SETTING_FIELDS
+        )
         self.progress_notifier = (
             progress_notifier
             if progress_notifier is not None
@@ -1476,6 +1640,7 @@ class AlphaResearchOrchestrator:
                 self.catalog,
                 self.repository,
                 config=self.config,
+                locked_context_fields=self.locked_context_fields,
                 model=self.model,
                 candidate_budget=self.policy.max_candidates_per_run,
             )
@@ -1535,6 +1700,7 @@ class AlphaResearchOrchestrator:
                 self.catalog,
                 self.repository,
                 config=self.config,
+                locked_context_fields=self.locked_context_fields,
                 model=self.model,
                 candidate_budget=self.policy.max_candidates_per_run,
             )
@@ -1648,6 +1814,7 @@ class AlphaResearchOrchestrator:
                     break
                 campaign_report.current_iteration = iteration
                 batch_size = min(policy.batch_size, remaining)
+                spare = CAMPAIGN_SPARE_CANDIDATES
                 self.live_progress.update(
                     phase="planning",
                     detail=(
@@ -1668,8 +1835,9 @@ class AlphaResearchOrchestrator:
                     self.catalog,
                     self.repository,
                     config=self.config,
+                    locked_context_fields=self.locked_context_fields,
                     model=self.model,
-                    candidate_budget=batch_size,
+                    candidate_budget=batch_size + spare,
                 )
                 planning_input = (
                     campaign_idea
@@ -1678,6 +1846,7 @@ class AlphaResearchOrchestrator:
                         campaign_report,
                         root_hypothesis,
                         batch_size=batch_size,
+                        spare_candidates=spare,
                         best_candidate_id=best_candidate_id,
                         seen_expression_hashes=seen_expression_hashes,
                     )
@@ -1686,8 +1855,13 @@ class AlphaResearchOrchestrator:
                 try:
                     if iteration == 1 and autonomous:
                         planned_proposal = planner.plan_autonomously()
-                    else:
+                    elif iteration == 1:
                         planned_proposal = planner.plan(planning_input)
+                    else:
+                        planned_proposal = planner.plan(
+                            planning_input,
+                            campaign_round=True,
+                        )
                     planning_diagnostics = planner.last_diagnostics
                 except PlanningExhaustedError as first_error:
                     retry_batch_size = min(
@@ -1707,13 +1881,15 @@ class AlphaResearchOrchestrator:
                         self.catalog,
                         self.repository,
                         config=self.config,
+                        locked_context_fields=self.locked_context_fields,
                         model=self.model,
-                        candidate_budget=retry_batch_size,
+                        candidate_budget=retry_batch_size + spare,
                     )
                     try:
                         planned_proposal = retry_planner.plan(
                             None if iteration == 1 and autonomous else planning_input,
                             recovery_evidence=first_error.evidence_context,
+                            campaign_round=iteration > 1,
                         )
                         batch_size = retry_batch_size
                         planning_diagnostics = retry_planner.last_diagnostics
@@ -1745,9 +1921,10 @@ class AlphaResearchOrchestrator:
                         )
                         self._touch_campaign(campaign)
                         continue
+                planning_size = batch_size + spare
                 proposal = constrain_planner_proposal(
                     planned_proposal,
-                    batch_size,
+                    planning_size,
                 )
                 if root_hypothesis is None:
                     root_hypothesis = proposal.hypothesis.model_copy(deep=True)
@@ -1765,14 +1942,14 @@ class AlphaResearchOrchestrator:
                         proposal,
                         root_hypothesis,
                         iteration=iteration,
-                        batch_size=batch_size,
+                        batch_size=planning_size,
                     )
                 else:
                     proposal = self._prepare_campaign_proposal(
                         proposal,
                         root_hypothesis,
                         iteration=iteration,
-                        batch_size=batch_size,
+                        batch_size=planning_size,
                         default_parent_id=best_candidate_id,
                         valid_parent_ids=campaign_candidate_ids,
                     )
@@ -1780,17 +1957,62 @@ class AlphaResearchOrchestrator:
                         proposal,
                         campaign_report,
                         iteration=iteration,
-                        batch_size=batch_size,
+                        batch_size=planning_size,
+                    )
+                    proposal = self._inject_turnover_smoothing(
+                        proposal,
+                        campaign_report,
+                        iteration=iteration,
+                        batch_size=planning_size,
                     )
 
-                report = self.execute_proposal(
-                    campaign_idea,
-                    proposal,
-                    simulate=True,
-                    campaign_id=campaign.id,
-                    iteration_number=iteration,
-                    excluded_expression_hashes=seen_expression_hashes,
-                )
+                try:
+                    report = self.execute_proposal(
+                        campaign_idea,
+                        proposal,
+                        simulate=True,
+                        campaign_id=campaign.id,
+                        iteration_number=iteration,
+                        excluded_expression_hashes=seen_expression_hashes,
+                        spare_candidates=spare,
+                        max_compiled=batch_size,
+                    )
+                except ExpressionValidationError as compile_error:
+                    failed_round = self.last_report
+                    if failed_round is None or failed_round.compiled:
+                        raise
+                    # Every candidate failed local validation, so nothing
+                    # was simulated. Keep the errors as feedback and replan
+                    # in the next round instead of ending the campaign.
+                    campaign_report.rounds.append(failed_round)
+                    campaign_report.planning_failures.append(
+                        {
+                            "iteration": iteration,
+                            "status": "COMPILE_FAILED",
+                            "error": str(compile_error),
+                            "compile_errors": dict(
+                                failed_round.compile_errors
+                            ),
+                        }
+                    )
+                    logger.warning(
+                        "Campaign round %s compiled no candidates; "
+                        "replanning with the errors as feedback: %s",
+                        iteration,
+                        compile_error,
+                    )
+                    self.live_progress.update(
+                        phase="planning_recovery",
+                        detail=(
+                            f"Round {iteration}: no candidate compiled; "
+                            "replanning with the errors"
+                        ),
+                    )
+                    if campaign.root_hypothesis_id is None:
+                        campaign.root_hypothesis_id = root_hypothesis.id
+                    campaign.rounds_completed = iteration
+                    self._touch_campaign(campaign)
+                    continue
                 if planning_diagnostics:
                     report.planning_diagnostics = planning_diagnostics
                     self.repository.save_event(
@@ -1808,7 +2030,9 @@ class AlphaResearchOrchestrator:
                     item.expression_hash for item in report.compiled
                 )
                 campaign.rounds_completed = iteration
-                campaign.simulations_used += len(report.compiled)
+                campaign.simulations_used += (
+                    report.simulation_attempts or len(report.compiled)
+                )
 
                 ranked = sorted(
                     (
@@ -2040,42 +2264,65 @@ class AlphaResearchOrchestrator:
         batch_size: int,
         best_candidate_id: str | None,
         seen_expression_hashes: set[str],
+        spare_candidates: int = 0,
     ) -> str:
-        evidence = []
+        rows = result_rows(campaign_report, score=campaign_candidate_score)
+        warning = direction_warning(rows)
+        # Once the inverted sign is the one that works, refine only that
+        # direction; the planner otherwise drifts back to the losing sign.
+        parents = refinement_parents(
+            [row for row in rows if row["in_sign_flip_lineage"]]
+            if warning
+            else rows
+        )
+        refine = refinement_slots(batch_size, has_parents=bool(parents))
+        explore = batch_size - refine
+        compile_errors = []
         for report in campaign_report.rounds:
-            candidates = {
-                item.id: item.model_dump(mode="json")
+            names = {
+                item.id: item.name
                 for item in (report.proposal.candidates if report.proposal else [])
             }
-            evidence.append(
-                {
-                    "iteration": report.run.iteration_number,
-                    "candidates": candidates,
-                    "evaluations": [
-                        item.model_dump(mode="json")
-                        for item in report.evaluations
-                    ],
-                    "compile_errors": report.compile_errors,
-                }
-            )
+            for candidate_id, error in report.compile_errors.items():
+                compile_errors.append(
+                    {"candidate": names.get(candidate_id, candidate_id), "error": error}
+                )
+        compile_errors = compile_errors[-12:]
+        tested_expressions = sorted(
+            {
+                item.fastexpr
+                for report in campaign_report.rounds
+                for item in report.compiled
+            }
+        )
+        cost_note = cost_sensitive_region_note(rows)
+        parent_lines = "\n".join(
+            f"- {row['candidate_id']}: {row['fastexpr']}\n"
+            f"  Sharpe {row['sharpe']} (risk-neutralized "
+            f"{row['risk_neutralized_sharpe']}), holdings {row['holdings']}, "
+            f"fitness {row['fitness']}, "
+            f"turnover {row['turnover']}, failed checks "
+            f"{', '.join(row['failed_checks']) or 'none'}\n"
+            f"  settings {json.dumps(row['settings'])}\n"
+            f"  diagnosis: {'; '.join(row['diagnosis'])}"
+            for row in parents
+        ) or "- none yet: use every slot to explore"
         return (
             "Continue the existing hypothesis campaign. Do not originate a "
             "different economic hypothesis or relabel it after seeing results. "
-            "Generate exactly "
-            f"{batch_size} controlled, economically distinct implementations "
-            "that respond to the evidence below. Prefer alternative fields or "
-            "datasets measuring the same concept, alternative signal "
-            "construction, or one-factor robustness checks. Do not perform a "
-            "parameter sweep. Set parent_candidate_id when refining a prior "
-            "candidate, and set variation_type and variation_rationale on every "
-            "candidate. Never repeat a prior expression. Within this round, "
-            "every compiled expression plus complete settings pair must be "
-            "unique. One baseline candidate may support multiple controlled "
-            "setting alternatives; do not emit that baseline more than once. "
-            "Candidate names or rationales do not establish diversity.\n\n"
-            + CANDIDATE_DIVERSITY_INSTRUCTIONS
-            + "\n\n"
-            "Root hypothesis:\n"
+            f"Generate exactly {batch_size + spare_candidates} candidates: "
+            f"{refine} REFINE slots and {explore} EXPLORE slots, "
+            + (
+                f"followed by {spare_candidates} spare EXPLORE candidate(s) "
+                "that are simulated only if an earlier one fails to compile. "
+                if spare_candidates
+                else ""
+            )
+            + "Never repeat a prior expression.\n\n"
+            + (warning + "\n\n" if warning else "")
+            + (cost_note + "\n\n" if cost_note else "")
+            + CAMPAIGN_REFINEMENT_INSTRUCTIONS
+            + "\n\nRoot hypothesis:\n"
             + json.dumps(
                 root_hypothesis.model_dump(mode="json")
                 if root_hypothesis
@@ -2084,8 +2331,20 @@ class AlphaResearchOrchestrator:
             )
             + "\n\nBest candidate ID:\n"
             + str(best_candidate_id)
-            + "\n\nPrior campaign evidence:\n"
-            + json.dumps(evidence, allow_nan=False)
+            + "\n\nRefinement parents (best first):\n"
+            + parent_lines
+            + "\n\nAll simulated results so far, best first, with a "
+            "rule-based diagnosis for each:\n"
+            + json.dumps(rows, allow_nan=False)
+            + "\n\nGrounded catalog from earlier rounds (already verified, "
+            "no need to search again):\n"
+            + json.dumps(grounded_catalog(campaign_report), allow_nan=False)
+            + "\n\nAlready tested expressions. Do NOT propose any of "
+            "these again, even with a new name:\n"
+            + json.dumps(tested_expressions, allow_nan=False)
+            + "\n\nRecent compile errors to avoid (these candidates were "
+            "never simulated):\n"
+            + json.dumps(compile_errors, allow_nan=False, default=str)
             + "\n\nPreviously simulated expression hashes:\n"
             + json.dumps(sorted(seen_expression_hashes))
         )
@@ -2100,6 +2359,7 @@ class AlphaResearchOrchestrator:
     ) -> ResearchProposal:
         """Invert one newly observed strong-negative implementation."""
 
+        flip_threshold = sign_flip_sharpe_threshold()
         candidates_by_id = {}
         already_flipped_parent_ids = set()
         negative_candidates = []
@@ -2119,7 +2379,7 @@ class AlphaResearchOrchestrator:
                 parent = candidates_by_id.get(decision.candidate_id)
                 if (
                     parent is not None
-                    and sharpe < -1.25
+                    and sharpe <= flip_threshold
                     and parent.variation_type != "sign_flip"
                 ):
                     negative_candidates.append((sharpe, parent))
@@ -2162,8 +2422,8 @@ class AlphaResearchOrchestrator:
                     "evidence_label": "emerging",
                     "evidence_summary": (
                         f"Candidate {parent.id} produced Sharpe {sharpe:.4f}, "
-                        "below -1.25, providing evidence that its implementation "
-                        "orientation is reversed."
+                        f"at or below {flip_threshold}, providing evidence that "
+                        "its implementation orientation is reversed."
                     ),
                     "rationale": (
                         "Invert the full expression while keeping every "
@@ -2184,8 +2444,9 @@ class AlphaResearchOrchestrator:
                 "hypothesis_id": hypothesis.id,
                 "name": f"Sign-flipped {parent.name}"[:200],
                 "rationale": (
-                    f"Sharpe {sharpe:.4f} is below -1.25, so invert the full "
-                    "signal and preserve all other implementation choices."
+                    f"Sharpe {sharpe:.4f} is at or below {flip_threshold}, so "
+                    "invert the full signal and preserve all other "
+                    "implementation choices."
                 ),
                 "expression": flipped_expression,
                 "settings": parent.settings.model_copy(deep=True),
@@ -2199,7 +2460,7 @@ class AlphaResearchOrchestrator:
                 "variation_type": "sign_flip",
                 "variation_rationale": (
                     f"Deterministic sign inversion triggered by Sharpe "
-                    f"{sharpe:.4f} below -1.25."
+                    f"{sharpe:.4f} at or below {flip_threshold}."
                 ),
             },
         )
@@ -2224,6 +2485,140 @@ class AlphaResearchOrchestrator:
         return ResearchProposal(
             hypothesis=hypothesis,
             candidates=[flipped, *remaining],
+        )
+
+    @staticmethod
+    def _inject_turnover_smoothing(
+        proposal: ResearchProposal,
+        campaign_report: CampaignReport,
+        *,
+        iteration: int,
+        batch_size: int,
+        thresholds: EvaluationThresholds | None = None,
+    ) -> ResearchProposal:
+        """Smooth the best candidate whose only route forward is lower turnover.
+
+        High turnover is the most common gate failure and has a mechanical
+        first fix, so the round tests it deterministically instead of hoping
+        the planner tries it. The parent expression is wrapped in
+        ``ts_decay_linear`` with the round's baseline settings.
+        """
+
+        if batch_size < 3:
+            return proposal
+        limits = thresholds or EvaluationThresholds()
+        candidates_by_id: dict[str, AlphaCandidate] = {}
+        existing = {
+            candidate.expression.model_dump_json()
+            for candidate in proposal.candidates
+        }
+        for report in campaign_report.rounds:
+            if report.proposal:
+                for candidate in report.proposal.candidates:
+                    candidates_by_id[candidate.id] = candidate
+                    existing.add(candidate.expression.model_dump_json())
+
+        rows = result_rows(campaign_report, score=campaign_candidate_score)
+        chosen: tuple[dict[str, Any], AlphaCandidate, ExpressionNode, int] | None
+        chosen = None
+        for row in rows:
+            turnover = row["turnover"]
+            parent = candidates_by_id.get(row["candidate_id"])
+            if parent is None or turnover is None:
+                continue
+            if turnover <= limits.max_turnover:
+                continue
+            for window in SMOOTHING_WINDOWS:
+                smoothed = ExpressionNode(
+                    kind="operator",
+                    operator="ts_decay_linear",
+                    arguments=[
+                        parent.expression.model_copy(deep=True),
+                        ExpressionNode(kind="literal", literal=window),
+                    ],
+                )
+                if smoothed.model_dump_json() not in existing:
+                    chosen = (row, parent, smoothed, window)
+                    break
+            if chosen:
+                break
+        if chosen is None:
+            return proposal
+
+        row, parent, smoothed, window = chosen
+        baseline = proposal.hypothesis.settings_recommendation.baseline
+        candidate = parent.model_copy(
+            deep=True,
+            update={
+                "id": str(uuid4()),
+                "name": f"Smoothed ({window}d) {parent.name}"[:200],
+                "rationale": (
+                    f"Turnover {row['turnover']} exceeds "
+                    f"{limits.max_turnover}; a {window}-day linear decay "
+                    "keeps the signal while trading less."
+                ),
+                "expression": smoothed,
+                "settings": baseline.model_copy(deep=True),
+                "settings_role": "baseline",
+                "settings_rationale": (
+                    "Uses this round's baseline settings so only the "
+                    "smoothing differs from the parent implementation."
+                ),
+                "parent_candidate_id": parent.id,
+                "iteration_number": iteration,
+                "variation_type": "refine_promising",
+                "variation_rationale": (
+                    f"Deterministic turnover fix: ts_decay_linear(parent, "
+                    f"{window}) because turnover {row['turnover']} is above "
+                    f"{limits.max_turnover}."
+                ),
+            },
+        )
+        return _fit_injected_candidates(proposal, [candidate], batch_size)
+
+    def _apply_locked_context(
+        self,
+        proposal: ResearchProposal,
+    ) -> ResearchProposal:
+        """Force user-chosen structural settings onto every candidate."""
+
+        if not self.locked_context_fields:
+            return proposal
+        locked = {
+            name: getattr(self.config, name)
+            for name in self.locked_context_fields
+        }
+
+        def pin(settings: BrainConfig) -> BrainConfig:
+            return settings.model_copy(update=locked)
+
+        recommendation = proposal.hypothesis.settings_recommendation
+        hypothesis = proposal.hypothesis.model_copy(
+            deep=True,
+            update={
+                "settings_recommendation": recommendation.model_copy(
+                    deep=True,
+                    update={
+                        "baseline": pin(recommendation.baseline),
+                        "alternatives": [
+                            pin(item) for item in recommendation.alternatives
+                        ],
+                    },
+                )
+            },
+        )
+        return ResearchProposal(
+            hypothesis=hypothesis,
+            candidates=[
+                candidate.model_copy(
+                    deep=True,
+                    update={
+                        "hypothesis_id": hypothesis.id,
+                        "settings": pin(candidate.settings),
+                    },
+                )
+                for candidate in proposal.candidates
+            ],
         )
 
     def _touch_campaign(self, campaign: ResearchCampaign) -> None:
@@ -2278,7 +2673,17 @@ class AlphaResearchOrchestrator:
         campaign_id: str | None = None,
         iteration_number: int = 1,
         excluded_expression_hashes: set[str] | None = None,
+        spare_candidates: int = 0,
+        max_compiled: int | None = None,
     ) -> ResearchReport:
+        """Validate, compile, and optionally simulate one proposal.
+
+        ``max_compiled`` caps how many candidates are compiled for
+        simulation; candidates after the cap are unused spares.
+        ``spare_candidates`` lets a proposal exceed the policy ceiling by
+        that many spares.
+        """
+
         run = ResearchRun(
             idea=idea,
             model=self.model,
@@ -2286,6 +2691,7 @@ class AlphaResearchOrchestrator:
             campaign_id=campaign_id,
             iteration_number=iteration_number,
         )
+        proposal = self._apply_locked_context(proposal)
         report = ResearchReport(run=run, proposal=proposal)
         self.last_report = report
         self.repository.create_run(run)
@@ -2305,10 +2711,11 @@ class AlphaResearchOrchestrator:
             )
 
         try:
-            if len(proposal.candidates) > self.policy.max_candidates_per_run:
+            allowed = self.policy.max_candidates_per_run + max(0, spare_candidates)
+            if len(proposal.candidates) > allowed:
                 raise ValueError(
                     f"proposal has {len(proposal.candidates)} candidates; policy allows "
-                    f"{self.policy.max_candidates_per_run}"
+                    f"{allowed}"
                 )
             recommendation = proposal.hypothesis.settings_recommendation
             account_options = self.catalog.get_setting_options(self.config)
@@ -2341,6 +2748,21 @@ class AlphaResearchOrchestrator:
             )
             current_run_hashes: dict[str, str] = {}
             for index, candidate in enumerate(proposal.candidates):
+                if (
+                    max_compiled is not None
+                    and len(report.compiled) >= max_compiled
+                ):
+                    self.repository.save_event(
+                        run.id,
+                        "candidate.spare_unused",
+                        {
+                            "candidate_ids": [
+                                item.id
+                                for item in proposal.candidates[index:]
+                            ]
+                        },
+                    )
+                    break
                 self.live_progress.update(
                     phase="compiling",
                     detail=(
@@ -2498,6 +2920,7 @@ class AlphaResearchOrchestrator:
                 [item.candidate for item in report.compiled],
                 progress_callback=simulation_progress,
             )
+            report.simulation_attempts = int(getattr(executor, "attempts", 0) or 0)
             self.live_progress.update(
                 phase="evaluating",
                 detail="Evaluating simulation 1",

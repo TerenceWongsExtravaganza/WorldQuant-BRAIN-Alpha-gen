@@ -1,5 +1,5 @@
 -- Count simulation attempts independently from unique generated alpha IDs.
--- Apply after supabase_progress_notifications.sql.
+-- Apply after 04_progress_notifications.sql.
 
 begin;
 
