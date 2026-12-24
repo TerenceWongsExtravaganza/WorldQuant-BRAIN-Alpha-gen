@@ -175,7 +175,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_config_arguments(volume_parser)
     volume_parser.add_argument(
-        "--max-simulations", type=int, required=True,
+        "--max-simulations", type=int, default=None,
         help="hard cap on BRAIN simulations, retries included",
     )
     volume_parser.add_argument(
@@ -785,6 +785,11 @@ def _run_volume(args: argparse.Namespace) -> int:
     from .fastexpr import FastExprCompiler
     from .volume import DEFAULT_GROUPS, DEFAULT_TEMPLATES, DEFAULT_WINDOWS, VolumeRunner, VolumeSettings, fill_slots, load_templates
 
+    if args.max_simulations is None:
+        if not args.screen_power_pool:
+            print("volume needs --max-simulations (a hard cap on simulations).")
+            return 2
+        args.max_simulations = 0  # screening never simulates
     config = _config(args)
     templates = list(DEFAULT_TEMPLATES)
     slots = {}
