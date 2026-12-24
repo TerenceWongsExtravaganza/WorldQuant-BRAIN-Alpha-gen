@@ -769,15 +769,21 @@ def _ensure_failed_research_report(
 def _run_volume(args: argparse.Namespace) -> int:
     from .catalog import CatalogService
     from .fastexpr import FastExprCompiler
-    from .volume import DEFAULT_GROUPS, DEFAULT_TEMPLATES, DEFAULT_WINDOWS, VolumeRunner, VolumeSettings
+    from .volume import DEFAULT_GROUPS, DEFAULT_TEMPLATES, DEFAULT_WINDOWS, VolumeRunner, VolumeSettings, load_templates
 
     config = _config(args)
     templates = list(DEFAULT_TEMPLATES)
+    slots = {}
     if args.templates:
-        templates = json.loads(args.templates.read_text(encoding="utf-8"))
+        templates, slots = load_templates(args.templates)
+    if slots and args.underutilized_only:
+        # Slot fields are named by hand, so the tag cannot filter them.
+        print("--underutilized-only does not work with a template file that names its fields.")
+        return 1
     settings = VolumeSettings(
         config=config,
         templates=templates,
+        slots=slots,
         windows=args.windows or list(DEFAULT_WINDOWS),
         groups=args.groups or list(DEFAULT_GROUPS),
         neutralizations=args.neutralizations or [],

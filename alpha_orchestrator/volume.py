@@ -375,6 +375,53 @@ def _swap_is_redundant(template: str, *, sign_mirrors: bool = True) -> bool:
     return bool(re.match(r"(?:x, y|rank\(x\), rank\(y\))\)", pair))
 
 
+SlotOptions = dict[str, list[Any]]
+_BUILT_IN_SLOTS = {"x", "y", "z", "d", "g"}
+
+
+def load_templates(path: Path) -> tuple[list[str], SlotOptions]:
+    """Read a template file: a list, or an object that also names its fields.
+
+    ``{"templates": [...], "slots": {...}}`` gives each slot a list of
+    options. A plain option fills ``{slot}``. An option that is an object
+    fills ``{slot.key}`` for each key, which keeps fields that belong together
+    (a call and a put of the same maturity) in the same expression.
+    """
+
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(payload, list):
+        return payload, {}
+    slots = payload.get("slots") or {}
+    reserved = _BUILT_IN_SLOTS & set(slots)
+    if reserved:
+        raise ValueError(f"slot names are reserved: {', '.join(sorted(reserved))}")
+    empty = [name for name, options in slots.items() if not options]
+    if empty:
+        raise ValueError(f"slots without options: {', '.join(empty)}")
+    return payload["templates"], slots
+
+
+def fill_slots(templates: Iterable[str], slots: SlotOptions) -> list[str]:
+    """Replace named slots with every combination of their options."""
+
+    filled: list[str] = []
+    for template in templates:
+        names = [name for name in slots if re.search(r"\{%s[.}]" % name, template)]
+        for combination in product(*(slots[name] for name in names)):
+            text = template
+            for name, option in zip(names, combination):
+                if isinstance(option, dict):
+                    for key, value in option.items():
+                        text = text.replace("{%s.%s}" % (name, key), str(value))
+                else:
+                    text = text.replace("{%s}" % name, str(option))
+            left = set(re.findall(r"\{([^{}]*)\}", text)) - _BUILT_IN_SLOTS
+            if left:
+                raise ValueError(f"unknown slots {sorted(left)} in {template!r}")
+            filled.append(text)
+    return filled
+
+
 def expand_templates(
     templates: Iterable[str],
     fields: Iterable[FieldRecord],
@@ -418,6 +465,8 @@ def expand_templates(
             for item in field_list
             for partner in (partners[item.id] if "{y}" in template else [None])
         ]
+        if "{x}" not in template and "{y}" not in template:
+            pairs = [(None, None)]  # every field is already named
         if "{y}" in template and _swap_is_redundant(template, sign_mirrors=sign_mirrors):
             unordered: dict[frozenset[str], tuple[FieldRecord, str]] = {}
             for item, partner in pairs:
@@ -425,7 +474,8 @@ def expand_templates(
             pairs = list(unordered.values())
         for (item, partner), window, group in product(pairs, window_options, group_options):
             text = template
-            text = text.replace("{x}", item.id)
+            if item is not None:
+                text = text.replace("{x}", item.id)
             if partner is not None:
                 text = text.replace("{y}", partner)
             if window is not None:
@@ -433,7 +483,7 @@ def expand_templates(
             if group is not None:
                 text = text.replace("{g}", group)
             if "{z}" in text:
-                choices = [name for name in others_pool if name != item.id]
+                choices = [name for name in others_pool if item is None or name != item.id]
                 if not choices:
                     raise ValueError("templates with {z} need --partner-datasets")
                 text = text.replace("{z}", rng.choice(choices))
@@ -449,6 +499,7 @@ def expand_templates(
 class VolumeSettings:
     config: BrainConfig
     templates: list[str] = dataclass_field(default_factory=lambda: list(DEFAULT_TEMPLATES))
+    slots: SlotOptions = dataclass_field(default_factory=dict)
     windows: list[int] = dataclass_field(default_factory=lambda: list(DEFAULT_WINDOWS))
     groups: list[str] = dataclass_field(default_factory=lambda: list(DEFAULT_GROUPS))
     neutralizations: list[str] = dataclass_field(default_factory=list)
@@ -601,7 +652,7 @@ class VolumeRunner:
                 LOW_TURNOVER_WINDOWS
             )
         return expand_templates(
-            self.settings.templates,
+            fill_slots(self.settings.templates, self.settings.slots),
             self.fields,
             windows=windows,
             groups=self.settings.groups,

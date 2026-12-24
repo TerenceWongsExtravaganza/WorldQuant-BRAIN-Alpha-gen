@@ -1,0 +1,267 @@
+{
+  "templates": [
+    "group_rank(ts_delta(ts_mean(subtract({o.call}, {o.put}), 5), {d}), {g})",
+    "group_rank(ts_zscore(subtract({o.call}, {o.put}), {d}), {g})",
+    "group_rank(ts_rank(subtract({o.call}, {o.put}), {d}), {g})",
+    "group_rank(subtract(ts_zscore(subtract({o.call}, {o.put}), {d}), ts_zscore({o.oi}, {d})), {g})",
+    "group_rank(subtract(ts_zscore(subtract({o.call}, {o.put}), {d}), ts_zscore({o.vol}, {d})), {g})",
+    "group_rank(reverse(ts_corr(subtract({o.call}, {o.put}), {o.skew}, {d})), {g})",
+    "trade_when(greater(abs(ts_zscore({o.vol}, 20)), 1), group_rank(ts_zscore(subtract({o.call}, {o.put}), {d}), {g}), -1)"
+  ],
+  "slots": {
+    "o": [
+      {
+        "call": "atm_call_volatility_10d_long_term_2",
+        "put": "implied_volatility_put_10d_long_term",
+        "skew": "mean_volatility_skew_10d_long_term_2",
+        "oi": "put_call_open_interest_ratio_10d_long_term",
+        "vol": "put_call_volume_ratio_10d_long_term"
+      },
+      {
+        "call": "atm_call_volatility_10d_medium_term",
+        "put": "implied_volatility_put_10d_medium_term",
+        "skew": "mean_volatility_skew_10d_medium_term_2",
+        "oi": "put_call_open_interest_ratio_10d_medium_term_2",
+        "vol": "put_call_volume_ratio_10d_medium_term"
+      },
+      {
+        "put": "atm_put_volatility_10d_short_term",
+        "call": "implied_volatility_call_10d_short_term",
+        "skew": "mean_volatility_skew_10d_short_term",
+        "oi": "put_call_open_interest_ratio_10d_short_term_2",
+        "vol": "put_call_volume_ratio_10d_short_term_2"
+      },
+      {
+        "put": "atm_put_volatility_20d_long_term",
+        "call": "implied_volatility_call_20d_long_term",
+        "skew": "mean_volatility_skew_20d_long_term",
+        "oi": "put_call_open_interest_ratio_20d_long_term",
+        "vol": "put_call_volume_ratio_20d_long_term_3"
+      },
+      {
+        "call": "atm_call_volatility_20d_medium_term_2",
+        "put": "atm_put_volatility_20d_medium_term_2",
+        "skew": "mean_volatility_skew_20d_medium_term",
+        "oi": "put_call_open_interest_ratio_20d_medium_term_2",
+        "vol": "put_call_volume_ratio_20d_medium_term_2"
+      },
+      {
+        "call": "atm_call_volatility_20d_short_term_2",
+        "put": "atm_put_volatility_20d_short_term_2",
+        "skew": "mean_volatility_skew_20d_short_term_2",
+        "oi": "put_call_open_interest_ratio_20d_short_term_2",
+        "vol": "put_call_volume_ratio_20d_short_term"
+      },
+      {
+        "call": "atm_call_volatility_30d_long_term_2",
+        "put": "atm_put_volatility_30d_long_term_2",
+        "skew": "mean_volatility_skew_30d_long_term_2",
+        "oi": "put_call_open_interest_ratio_30d_long_term_2",
+        "vol": "put_call_volume_ratio_30d_long_term"
+      },
+      {
+        "call": "atm_call_volatility_30d_medium_term_2",
+        "put": "atm_put_volatility_30d_medium_term",
+        "skew": "mean_volatility_skew_30d_medium_term_2",
+        "oi": "put_call_open_interest_ratio_30d_medium_term",
+        "vol": "put_call_volume_ratio_30d_medium_term"
+      },
+      {
+        "call": "atm_call_volatility_30d_short_term_2",
+        "put": "implied_volatility_put_30d_short_term",
+        "skew": "mean_volatility_skew_30d_short_term_2",
+        "oi": "put_call_open_interest_ratio_30d_short_term_2",
+        "vol": "put_call_volume_ratio_30d_short_term"
+      },
+      {
+        "call": "atm_call_volatility_60d_long_term_2",
+        "put": "atm_put_volatility_60d_long_term",
+        "skew": "mean_volatility_skew_60d_long_term",
+        "oi": "put_call_open_interest_ratio_60d_long_term",
+        "vol": "put_call_volume_ratio_60d_long_term"
+      },
+      {
+        "call": "atm_call_volatility_60d_medium_term_2",
+        "put": "atm_put_volatility_60d_medium_term_2",
+        "skew": "mean_volatility_skew_60d_medium_term",
+        "oi": "put_call_open_interest_ratio_60d_medium_term_2",
+        "vol": "put_call_volume_ratio_60d_medium_term"
+      },
+      {
+        "put": "atm_put_volatility_60d_short_term",
+        "call": "implied_volatility_call_60d_short_term",
+        "skew": "mean_volatility_skew_60d_short_term_2",
+        "oi": "put_call_open_interest_ratio_60d_short_term",
+        "vol": "put_call_volume_ratio_60d_short_term_2"
+      },
+      {
+        "call": "atm_call_volatility_90d_long_term",
+        "put": "atm_put_volatility_90d_long_term",
+        "skew": "mean_volatility_skew_90d_long_term_2",
+        "oi": "put_call_open_interest_ratio_90d_long_term_2",
+        "vol": "put_call_volume_ratio_90d_long_term"
+      },
+      {
+        "put": "atm_put_volatility_90d_medium_term",
+        "call": "implied_volatility_call_90d_medium_term",
+        "skew": "mean_volatility_skew_90d_medium_term",
+        "oi": "put_call_open_interest_ratio_90d_medium_term_2",
+        "vol": "put_call_volume_ratio_90d_medium_term"
+      },
+      {
+        "call": "atm_call_volatility_90d_short_term_2",
+        "put": "atm_put_volatility_90d_short_term_2",
+        "skew": "mean_volatility_skew_90d_short_term",
+        "oi": "put_call_open_interest_ratio_90d_short_term",
+        "vol": "put_call_volume_ratio_90d_short_term"
+      },
+      {
+        "call": "atm_call_volatility_120d_long_term_2",
+        "put": "atm_put_volatility_120d_long_term",
+        "skew": "mean_volatility_skew_120d_long_term_2",
+        "oi": "put_call_open_interest_ratio_120d_long_term_2",
+        "vol": "put_call_volume_ratio_120d_long_term_2"
+      },
+      {
+        "call": "atm_call_volatility_120d_medium_term_2",
+        "put": "atm_put_volatility_120d_medium_term_2",
+        "skew": "mean_volatility_skew_120d_medium_term",
+        "oi": "put_call_open_interest_ratio_120d_medium_term_2",
+        "vol": "put_call_volume_ratio_120d_medium_term"
+      },
+      {
+        "call": "atm_call_volatility_120d_short_term",
+        "put": "implied_volatility_put_120d_short_term",
+        "skew": "mean_volatility_skew_120d_short_term_2",
+        "oi": "put_call_open_interest_ratio_120d_short_term",
+        "vol": "put_call_volume_ratio_120d_short_term"
+      },
+      {
+        "put": "atm_put_volatility_150d_long_term_2",
+        "call": "implied_volatility_call_150d_long_term",
+        "skew": "mean_volatility_skew_150d_long_term",
+        "oi": "put_call_open_interest_ratio_150d_long_term",
+        "vol": "put_call_volume_ratio_150d_long_term_2"
+      },
+      {
+        "call": "atm_call_volatility_150d_medium_term_2",
+        "put": "atm_put_volatility_150d_medium_term",
+        "skew": "mean_volatility_skew_150d_medium_term_2",
+        "oi": "put_call_open_interest_ratio_150d_medium_term",
+        "vol": "put_call_volume_ratio_150d_medium_term_2"
+      },
+      {
+        "call": "atm_call_volatility_150d_short_term",
+        "put": "atm_put_volatility_150d_short_term_2",
+        "skew": "mean_volatility_skew_150d_short_term_2",
+        "oi": "put_call_open_interest_ratio_150d_short_term_2",
+        "vol": "put_call_volume_ratio_150d_short_term"
+      },
+      {
+        "put": "atm_put_volatility_180d_long_term",
+        "call": "implied_volatility_call_180d_long_term",
+        "skew": "mean_volatility_skew_180d_long_term_2",
+        "oi": "put_call_open_interest_ratio_180d_long_term",
+        "vol": "put_call_volume_ratio_180d_long_term_2"
+      },
+      {
+        "call": "atm_call_volatility_180d_medium_term_2",
+        "put": "atm_put_volatility_180d_medium_term",
+        "skew": "mean_volatility_skew_180d_medium_term_2",
+        "oi": "put_call_open_interest_ratio_180d_medium_term_2",
+        "vol": "put_call_volume_ratio_180d_medium_term"
+      },
+      {
+        "put": "atm_put_volatility_180d_short_term",
+        "call": "implied_volatility_call_180d_short_term",
+        "skew": "mean_volatility_skew_180d_short_term",
+        "oi": "put_call_open_interest_ratio_180d_short_term",
+        "vol": "put_call_volume_ratio_180d_short_term"
+      },
+      {
+        "put": "atm_put_volatility_270d_long_term",
+        "call": "implied_volatility_call_270d_long_term",
+        "skew": "mean_volatility_skew_270d_long_term_2",
+        "oi": "put_call_open_interest_ratio_270d_long_term_2",
+        "vol": "put_call_volume_ratio_270d_long_term"
+      },
+      {
+        "call": "atm_call_volatility_270d_medium_term_2",
+        "put": "atm_put_volatility_270d_medium_term",
+        "skew": "mean_volatility_skew_270d_medium_term",
+        "oi": "put_call_open_interest_ratio_270d_medium_term_2",
+        "vol": "put_call_volume_ratio_270d_medium_term_2"
+      },
+      {
+        "call": "atm_call_volatility_270d_short_term",
+        "put": "atm_put_volatility_270d_short_term",
+        "skew": "mean_volatility_skew_270d_short_term_2",
+        "oi": "put_call_open_interest_ratio_270d_short_term",
+        "vol": "put_call_volume_ratio_270d_short_term"
+      },
+      {
+        "put": "atm_put_volatility_360d_long_term",
+        "call": "implied_volatility_call_360d_long_term",
+        "skew": "mean_volatility_skew_360d_long_term_2",
+        "oi": "put_call_open_interest_ratio_360d_long_term_2",
+        "vol": "put_call_volume_ratio_360d_long_term"
+      },
+      {
+        "put": "atm_put_volatility_360d_medium_term_2",
+        "call": "implied_volatility_call_360d_medium_term",
+        "skew": "mean_volatility_skew_360d_medium_term_2",
+        "oi": "put_call_open_interest_ratio_360d_medium_term_2",
+        "vol": "put_call_volume_ratio_360d_medium_term"
+      },
+      {
+        "put": "atm_put_volatility_360d_short_term_2",
+        "call": "implied_volatility_call_360d_short_term",
+        "skew": "mean_volatility_skew_360d_short_term_2",
+        "oi": "put_call_open_interest_ratio_360d_short_term",
+        "vol": "put_call_volume_ratio_360d_short_term"
+      },
+      {
+        "call": "atm_call_volatility_720d_long_term_2",
+        "put": "atm_put_volatility_720d_long_term_2",
+        "skew": "mean_volatility_skew_720d_long_term_2",
+        "oi": "put_call_open_interest_ratio_720d_long_term",
+        "vol": "put_call_volume_ratio_720d_long_term_3"
+      },
+      {
+        "call": "atm_call_volatility_720d_medium_term_2",
+        "put": "atm_put_volatility_720d_medium_term_2",
+        "skew": "mean_volatility_skew_720d_medium_term_2",
+        "oi": "put_call_open_interest_ratio_720d_medium_term",
+        "vol": "put_call_volume_ratio_720d_medium_term"
+      },
+      {
+        "call": "atm_call_volatility_720d_short_term",
+        "put": "implied_volatility_put_720d_short_term",
+        "skew": "mean_volatility_skew_720d_short_term_2",
+        "oi": "put_call_open_interest_ratio_720d_short_term",
+        "vol": "put_call_volume_ratio_720d_short_term"
+      },
+      {
+        "call": "atm_call_volatility_1080d_long_term_2",
+        "put": "atm_put_volatility_1080d_long_term",
+        "skew": "mean_volatility_skew_1080d_long_term",
+        "oi": "put_call_open_interest_ratio_1080d_long_term_2",
+        "vol": "put_call_volume_ratio_1080d_long_term"
+      },
+      {
+        "call": "atm_call_volatility_1080d_medium_term_2",
+        "put": "implied_volatility_put_1080d_medium_term",
+        "skew": "mean_volatility_skew_1080d_medium_term",
+        "oi": "put_call_open_interest_ratio_1080d_medium_term_2",
+        "vol": "put_call_volume_ratio_1080d_medium_term_2"
+      },
+      {
+        "call": "atm_call_volatility_1080d_short_term",
+        "put": "atm_put_volatility_1080d_short_term",
+        "skew": "mean_volatility_skew_1080d_short_term_2",
+        "oi": "put_call_open_interest_ratio_1080d_short_term",
+        "vol": "put_call_volume_ratio_1080d_short_term"
+      }
+    ]
+  }
+}

@@ -581,5 +581,30 @@ class VolumeRunnerTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / "results.jsonl").exists())
 
 
+class NamedSlotTests(unittest.TestCase):
+    def test_grouped_options_stay_together(self):
+        from alpha_orchestrator.volume import expand_templates, fill_slots
+
+        slots = {"o": [{"a": "a1", "b": "b1"}, {"a": "a2", "b": "b2"}], "s": ["p", "q"]}
+        filled = fill_slots(["add({o.a}, {o.b})", "ts_corr({o.a}, {s}, {d})"], slots)
+        self.assertEqual(filled[:2], ["add(a1, b1)", "add(a2, b2)"])
+        self.assertEqual(len(filled), 6)
+        self.assertEqual(
+            len(expand_templates(filled, [], windows=[20, 60], groups=[])), 10
+        )
+        with self.assertRaises(ValueError):
+            fill_slots(["rank({o.c})"], slots)
+
+    def test_idea_files_load_with_their_slots(self):
+        from pathlib import Path
+
+        from alpha_orchestrator.volume import fill_slots, load_templates
+
+        root = Path(__file__).resolve().parents[1] / "templates"
+        for path in sorted((root / "ideas").glob("*.json")):
+            self.assertTrue(fill_slots(*load_templates(path)), path.name)
+        self.assertEqual(load_templates(root / "two_field.json")[1], {})
+
+
 if __name__ == "__main__":
     unittest.main()

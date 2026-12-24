@@ -1,0 +1,63 @@
+{
+  "templates": [
+    "group_rank(reverse(add(ts_zscore(divide({s.short}, {s.total}), {d}), ts_zscore(ts_decay_linear(subtract({t.pos}, {t.neg}), 20), {d}))), {g})",
+    "group_rank(reverse(ts_corr(divide({s.short}, {s.total}), ts_decay_linear(subtract({t.pos}, {t.neg}), 20), {d})), {g})",
+    "group_rank(reverse(ts_regression(divide({s.short}, {s.total}), ts_decay_linear(subtract({t.pos}, {t.neg}), 20), {d})), {g})",
+    "group_rank(multiply(rank(reverse(ts_zscore(divide({s.short}, {s.total}), {d}))), rank(reverse(ts_zscore(ts_decay_linear(subtract({t.pos}, {t.neg}), 20), {d})))), {g})",
+    "trade_when(greater(abs(ts_zscore(ts_decay_linear(subtract({t.pos}, {t.neg}), 20), 60)), 1), group_rank(reverse(ts_zscore(divide({s.short}, {s.total}), {d})), {g}), -1)"
+  ],
+  "slots": {
+    "s": [
+      {
+        "short": "reported_short_sale_share_quantity",
+        "total": "reported_total_trade_share_quantity"
+      },
+      {
+        "short": "executed_short_trade_share_count",
+        "total": "aggregate_executed_trade_share_count"
+      }
+    ],
+    "t": [
+      {
+        "pos": "average_positive_sentiment_score_1",
+        "neg": "average_negative_sentiment_score_1"
+      },
+      {
+        "pos": "average_positive_sentiment_score_2",
+        "neg": "average_negative_sentiment_score_2"
+      },
+      {
+        "pos": "average_positive_sentiment_score_3",
+        "neg": "average_negative_sentiment_score_3"
+      },
+      {
+        "pos": "average_positive_sentiment_score_4",
+        "neg": "average_negative_sentiment_score_4"
+      },
+      {
+        "pos": "average_positive_sentiment_score_5",
+        "neg": "average_negative_sentiment_score_5"
+      },
+      {
+        "pos": "median_positive_sentiment_score_1",
+        "neg": "median_negative_sentiment_score_1"
+      },
+      {
+        "pos": "median_positive_sentiment_score_2",
+        "neg": "median_negative_sentiment_score_2"
+      },
+      {
+        "pos": "median_positive_sentiment_score_3",
+        "neg": "median_negative_sentiment_score_3"
+      },
+      {
+        "pos": "median_positive_sentiment_score_4",
+        "neg": "median_negative_sentiment_score_4"
+      },
+      {
+        "pos": "median_positive_sentiment_score_5",
+        "neg": "median_negative_sentiment_score_5"
+      }
+    ]
+  }
+}

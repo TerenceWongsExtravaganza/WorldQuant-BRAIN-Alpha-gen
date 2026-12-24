@@ -225,6 +225,10 @@ python run_alpha_research.py volume --max-simulations 500 \
   --datasets analyst_earnings_ibes news18
 ```
 
+- A template file can also name its fields, to scale one idea instead of
+  mixing fields at random: `{"templates": [...], "slots": {...}}`. See
+  `templates/ideas/`. With named fields, `--max-fields`, `--datasets` and
+  `--underutilized-only` do not apply.
 - Results stream to `research_runs/volume/<region>_<universe>_d<delay>/results.jsonl`;
   alphas that pass every gate (correlation included) go to `passing.jsonl`, and
   `summary.json` lists the top 20 near misses and the most-failed checks.
