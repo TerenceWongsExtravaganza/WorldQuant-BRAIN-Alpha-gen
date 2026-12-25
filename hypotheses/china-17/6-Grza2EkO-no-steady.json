@@ -1,0 +1,42 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "The quality, target price and steady trading blend needs its crowd part",
+    "economic_rationale": "Private investors in China chase shares that have just become active and neglect cheap companies whose profits are improving. Value says the price is low, profit against its own history says the company is not failing, and quiet trading says the crowd has not noticed.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "valuation",
+      "fundamentals"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "performance deviation",
+      "rating changes"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "The version without the crowd part beats 3.81"
+    ],
+    "novelty_statement": "Fills a gap: the first file left out this removal test."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 10,
+    "rationale": "Same settings as the original.",
+    "evidence_summary": "end with the value rank checked so far is above 0.70, so this batch uses data few alphas use. china-13: default-model growth with target price and steady trading 2.84 (j2GRWrVZ); earnings quality momentum with target price and few limit days 2.37, missing only on returns (88J97eGm). The other new parts were weak or worked backwards. Alphas with low turnover or steady trading have production correlation of 0.76 or more; mL73JjG2, with sudden trading and skewness, has 0.67. 9qMv2Yz2 (mL73JjG2 at decay 15): Sharpe 2.81, production correlation 0.6427. Its faster parent failed with subindustry peers (1.91 of 2.99). Its sector-peer version is already known: 2.83 (E5z7j1PG). 9qMv2Yz2 failed its own test: 2.04 with subindustry peers against 2.11 needed. Steady trading is the part that survives narrow peer groups (Grza2EkO 3.05, xAG6LXxw 3.52), but Grza2EkO sits at 0.80 with one production alpha. Grza2EkO was submitted on 25 Dec 2026: BRAIN passed its production correlation of 0.80. BRAIN refused xAG6LXxw at 0.757. china-16: eight blends with steady trading pass every simulation limit.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Without the crowd part",
+      "expression": "group_rank(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry)), industry)",
+      "rationale": "Does the original beat this?"
+    }
+  ]
+}
