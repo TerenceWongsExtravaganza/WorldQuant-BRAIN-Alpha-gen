@@ -232,6 +232,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="only retry correlation checks that timed out (no simulations)",
     )
     volume_parser.add_argument(
+        "--no-correlation-checks", action="store_true",
+        help="simulate only; leave correlation for a later --recheck-correlations",
+    )
+    volume_parser.add_argument(
         "--dry-run", action="store_true",
         help="compile and count the queue without signing in to BRAIN",
     )
@@ -858,7 +862,7 @@ def _run_volume(args: argparse.Namespace) -> int:
     if args.recheck_correlations:
         print(json.dumps(runner.recheck_pending_correlations(), indent=2))
         return 0
-    summary = runner.run()
+    summary = runner.run(correlation_worker=not args.no_correlation_checks)
     print(json.dumps({k: summary[k] for k in (
         "simulations_used", "with_metrics", "passing", "compile_skipped_this_run"
     )}, indent=2))

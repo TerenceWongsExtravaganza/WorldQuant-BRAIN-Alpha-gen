@@ -495,6 +495,21 @@ class VolumeRunnerTests(unittest.TestCase):
         self.assertEqual(calls["multi"], 0)
         self.assertEqual(summary["this_run"]["stopped"], "STOP file")
 
+    def test_correlation_checks_can_wait_for_a_later_recheck(self):
+        fake, calls = _fake_ace(lambda expression: 1.6)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            summary = runner.run(correlation_worker=False)
+            self.assertEqual(calls["corr"], 0)
+            self.assertEqual(calls["multi"], 10)
+            self.assertGreater(summary["this_run"]["awaiting_correlation"], 0)
+            self.assertFalse(runner.passing_path.exists())
+            runner.recheck_pending_correlations()
+            self.assertGreater(calls["corr"], 0)
+            self.assertTrue(runner.passing_path.read_text())
+
     def test_missing_pnl_never_passes(self):
         fake, calls = _fake_ace(lambda expression: 1.0)
 

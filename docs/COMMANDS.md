@@ -260,6 +260,8 @@ python run_alpha_research.py volume --max-simulations 500 \
   best days, or trades on under half of the days since its first trade (or
   under 252 days in all). Currency codes, dates and
   forecast/actual flags are never used as fields.
+- `--no-correlation-checks` simulates without asking BRAIN for correlations, so
+  other checks don't wait behind them. Run `--recheck-correlations` later.
 - `--recheck-correlations` runs only the correlation engine over the queue
   (no simulations), e.g. after an outage.
 - Follow-ups: outside CHN, an alpha with Sharpe at or below -1.0 is retried
