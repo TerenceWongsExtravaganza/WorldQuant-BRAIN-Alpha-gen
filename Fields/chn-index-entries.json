@@ -1,0 +1,12 @@
+{
+  "entries": {
+    "acquisition_model|EQUITY|CHN|TOP2000U|1": "other/corporate-acquisition-likelihood-model--acquisition-model/equity__chn__top2000u__delay-1.md",
+    "ai_equity_alpha|EQUITY|CHN|TOP2000U|1": "model/ai-equity-alpha-forecasts--ai-equity-alpha/equity__chn__top2000u__delay-1.md",
+    "market_news_sent|EQUITY|CHN|TOP2000U|1": "other/financial-market-news-sentiment--market-news-sent/equity__chn__top2000u__delay-1.md",
+    "model138|EQUITY|CHN|TOP2000U|1": "model/stock-selection-from-accounting-based-factors--model138/equity__chn__top2000u__delay-1.md",
+    "model14|EQUITY|CHN|TOP2000U|1": "model/quant-model-data--model14/equity__chn__top2000u__delay-1.md",
+    "model175|EQUITY|CHN|TOP2000U|1": "model/china-fundamentals-and-technicals-model--model175/equity__chn__top2000u__delay-1.md",
+    "model31|EQUITY|CHN|TOP2000U|1": "model/earnings-quality-model--model31/equity__chn__top2000u__delay-1.md"
+  },
+  "version": 1
+}
