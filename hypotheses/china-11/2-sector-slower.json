@@ -26,7 +26,7 @@
     "falsification_conditions": [
       "Slower trading keeps less than 75% of 3.33 (2.50)"
     ],
-    "novelty_statement": "The fourth fragility test for E5z7LE2G."
+    "novelty_statement": "The last fragility test for E5z7LE2G."
   },
   "settings": {
     "neutralization": "STATISTICAL",
@@ -39,7 +39,7 @@
     {
       "name": "Sector peers, slower",
       "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), sector), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), sector), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), sector))), add(group_rank(ts_mean(mdl175_davol20, 5), sector), group_rank(ts_mean(mdl175_skewness, 20), sector))), sector)",
-      "rationale": "Decay 15."
+      "rationale": "Changes only the decay, from 0 to 15."
     }
   ]
 }

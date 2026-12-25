@@ -24,7 +24,8 @@
     "horizon_days": 60,
     "expected_turnover": "medium",
     "falsification_conditions": [
-      "Any of the four tests keeps less than 75% of 3.33 (2.50)",
+      "Whole-market peers or longer windows keep less than 75% of 3.33 (2.50)",
+      "Either version with a part removed beats 3.33",
       "Production correlation is above 0.70"
     ],
     "novelty_statement": "A fragility test for E5z7LE2G only. Its neighbour with industry peers is already known: 2.99."
@@ -48,9 +49,14 @@
       "rationale": "Doubles both trading windows."
     },
     {
-      "name": "Sector peers, one day late",
-      "expression": "ts_delay(group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), sector), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), sector), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), sector))), add(group_rank(ts_mean(mdl175_davol20, 5), sector), group_rank(ts_mean(mdl175_skewness, 20), sector))), sector), 1)",
-      "rationale": "A slow signal should survive a missed day."
+      "name": "Sector peers without ratings",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), sector), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), sector)), add(group_rank(ts_mean(mdl175_davol20, 5), sector), group_rank(ts_mean(mdl175_skewness, 20), sector))), sector)",
+      "rationale": "Does the candidate beat this? Not tested before."
+    },
+    {
+      "name": "Sector peers without turnover jump",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), sector), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), sector), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), sector))), group_rank(ts_mean(mdl175_skewness, 20), sector)), sector)",
+      "rationale": "Does the candidate beat this? Not tested before."
     }
   ]
 }
