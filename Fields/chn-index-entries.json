@@ -2,11 +2,30 @@
   "entries": {
     "acquisition_model|EQUITY|CHN|TOP2000U|1": "other/corporate-acquisition-likelihood-model--acquisition-model/equity__chn__top2000u__delay-1.md",
     "ai_equity_alpha|EQUITY|CHN|TOP2000U|1": "model/ai-equity-alpha-forecasts--ai-equity-alpha/equity__chn__top2000u__delay-1.md",
+    "analyst45|EQUITY|CHN|TOP2000U|1": "analyst/analyst-trade-ideas--analyst45/equity__chn__top2000u__delay-1.md",
+    "analyst_base_ref|EQUITY|CHN|TOP2000U|1": "analyst/analyst-estimates-base-reference--analyst-base-ref/equity__chn__top2000u__delay-1.md",
+    "analyst_earnings_ibes|EQUITY|CHN|TOP2000U|1": "model/global-analyst-earnings-forecasts--analyst-earnings-ibes/equity__chn__top2000u__delay-1.md",
+    "behavioral_signals|EQUITY|CHN|TOP2000U|1": "model/behavioral-finance-signal-factors--behavioral-signals/equity__chn__top2000u__delay-1.md",
+    "cn_stock_sentiment|EQUITY|CHN|TOP2000U|1": "other/china-stock-social-sentiment-scores--cn-stock-sentiment/equity__chn__top2000u__delay-1.md",
+    "fund_holdings_panel|EQUITY|CHN|TOP2000U|1": "institutions/global-institutional-fund-holdings--fund-holdings-panel/equity__chn__top2000u__delay-1.md",
+    "insider_feats|EQUITY|CHN|TOP2000U|1": "other/global-insider-transaction-features--insider-feats/equity__chn__top2000u__delay-1.md",
     "market_news_sent|EQUITY|CHN|TOP2000U|1": "other/financial-market-news-sentiment--market-news-sent/equity__chn__top2000u__delay-1.md",
     "model138|EQUITY|CHN|TOP2000U|1": "model/stock-selection-from-accounting-based-factors--model138/equity__chn__top2000u__delay-1.md",
     "model14|EQUITY|CHN|TOP2000U|1": "model/quant-model-data--model14/equity__chn__top2000u__delay-1.md",
+    "model170|EQUITY|CHN|TOP2000U|1": "model/asia-technical-and-fundamental-ranking-model--model170/equity__chn__top2000u__delay-1.md",
     "model175|EQUITY|CHN|TOP2000U|1": "model/china-fundamentals-and-technicals-model--model175/equity__chn__top2000u__delay-1.md",
-    "model31|EQUITY|CHN|TOP2000U|1": "model/earnings-quality-model--model31/equity__chn__top2000u__delay-1.md"
+    "model26|EQUITY|CHN|TOP2000U|1": "model/analyst-revisions--model26/equity__chn__top2000u__delay-1.md",
+    "model307|EQUITY|CHN|TOP2000U|1": "model/global-sales-allocation-model-data--model307/equity__chn__top2000u__delay-1.md",
+    "model31|EQUITY|CHN|TOP2000U|1": "model/earnings-quality-model--model31/equity__chn__top2000u__delay-1.md",
+    "model36|EQUITY|CHN|TOP2000U|1": "model/smartratios-model--model36/equity__chn__top2000u__delay-1.md",
+    "model39|EQUITY|CHN|TOP2000U|1": "model/valuation-momentum-data--model39/equity__chn__top2000u__delay-1.md",
+    "news38|EQUITY|CHN|TOP2000U|1": "news/news-analytic-model-data--news38/equity__chn__top2000u__delay-1.md",
+    "other496|EQUITY|CHN|TOP2000U|1": "other/intraday-fx-rates--other496/equity__chn__top2000u__delay-1.md",
+    "other561|EQUITY|CHN|TOP2000U|1": "other/retail-trading-activities-from-virtual-portfolios--other561/equity__chn__top2000u__delay-1.md",
+    "pattern_scores|EQUITY|CHN|TOP2000U|1": "price-volume/chart-pattern-similarity-scores--pattern-scores/equity__chn__top2000u__delay-1.md",
+    "pv173|EQUITY|CHN|TOP2000U|1": "price-volume/corporate-bond-pricing-data--pv173/equity__chn__top2000u__delay-1.md",
+    "search_sentiment_cn|EQUITY|CHN|TOP2000U|1": "other/china-stock-search-sentiment-index--search-sentiment-cn/equity__chn__top2000u__delay-1.md",
+    "shortinterest5|EQUITY|CHN|TOP2000U|1": "short-interest/daily-price-limit-data--shortinterest5/equity__chn__top2000u__delay-1.md"
   },
   "version": 1
 }
