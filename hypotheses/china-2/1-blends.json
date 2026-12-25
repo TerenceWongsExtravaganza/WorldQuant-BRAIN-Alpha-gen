@@ -65,9 +65,9 @@
       "rationale": "Uses both analyst signs."
     },
     {
-      "name": "All seven parts",
-      "expression": "group_rank(subtract(add(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), add(group_rank(ts_backfill(vec_avg(monthly_consensus_change_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_gainvariance60, 20), industry), add(group_rank(ts_mean(mdl175_davol20, 5), industry), group_rank(ts_mean(mdl175_skewness, 20), industry)))), industry)",
-      "rationale": "The widest blend. If this isn't best, the extra parts add nothing."
+      "name": "Quality, ratings, target price, no trading jump or skewness",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_davol20, 5), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "The fourth blend plus the part that did well in 2015."
     }
   ]
 }
