@@ -352,6 +352,7 @@ class VolumeRunnerTests(unittest.TestCase):
                 [(text, variant.neutralization) for text, variant in near],
                 [
                     ("rank(ts_mean(x, 20))", "SUBINDUSTRY"),
+                    ("rank(ts_mean(x, 20))", "CROWDING"),
                     ("rank(ts_mean(x, 60))", "INDUSTRY"),
                     ("ts_decay_linear(rank(ts_mean(x, 20)), 5)", "INDUSTRY"),
                 ],
@@ -365,6 +366,7 @@ class VolumeRunnerTests(unittest.TestCase):
                 [(text, variant.neutralization) for text, variant in blocked],
                 [
                     ("rank(ts_corr(x, y, 120))", "SUBINDUSTRY"),
+                    ("rank(ts_corr(x, y, 120))", "CROWDING"),
                     ("rank(ts_corr(x, y, 250))", "INDUSTRY"),
                 ],
             )
@@ -379,6 +381,45 @@ class VolumeRunnerTests(unittest.TestCase):
                 ),
                 [],
             )
+
+    def test_crowding_retest_is_optional_and_limited_to_its_regions(self):
+        row = {"sharpe": 1.4, "fitness": 0.7, "turnover": 0.05}
+
+        def used(runner, config):
+            return {
+                variant.neutralization
+                for _, variant in runner.followups("rank(x)", config, row, 0)
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            self.assertIn("CROWDING", used(runner, BrainConfig()))
+            self.assertNotIn(
+                "CROWDING", used(runner, BrainConfig(region="CHN", universe="TOP2000U"))
+            )
+            runner.settings.crowding_retest = False
+            self.assertNotIn("CROWDING", used(runner, BrainConfig()))
+
+    def test_power_pool_file_is_separate_from_passing(self):
+        fitness_fails = {
+            "alpha_id": "pool", "fastexpr": "rank(ts_mean(x, 20))", "sharpe": 1.1,
+            "fitness": 0.6, "turnover": 0.2, "failed_checks": ["LOW_FITNESS"],
+        }
+        artefact = {**fitness_fails, "alpha_id": "artefact"}
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            runner.results_path.write_text(
+                "".join(json.dumps(row) + "\n" for row in (fitness_fails, artefact))
+            )
+            runner.correlations_path.write_text(
+                json.dumps({**artefact, "pnl_check": {"result": "FAIL"}}) + "\n"
+            )
+            summary = runner.summary(used=2, compile_errors=0, stats={})
+            self.assertEqual(summary["power_pool_candidates"], 1)
+            self.assertEqual(summary["passing"], 0)
+            saved = json.loads(runner.power_pool_path.read_text())
+            self.assertEqual(saved["alpha_id"], "pool")
+            self.assertIn("POWER_POOL_CORRELATION", saved["power_pool"]["to_check"])
 
     def test_timed_out_correlation_is_rechecked_once(self):
         fake, calls = _fake_ace(lambda expression: 1.0)

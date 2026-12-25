@@ -495,6 +495,11 @@ def expand_templates(
     return expressions
 
 
+# Regions where BRAIN documents CROWDING neutralization. One alpha with a
+# setting its region refuses can cancel the whole batch it is sent in.
+CROWDING_REGIONS = frozenset({"USA", "EUR", "GLB", "ASI"})
+
+
 @dataclass
 class VolumeSettings:
     config: BrainConfig
@@ -519,6 +524,8 @@ class VolumeSettings:
     flip_sharpe: float = -1.0
     # Near miss: Sharpe at least this share of the bar; smoothed variants follow.
     near_miss_share: float = 0.9
+    # Also retest near misses under CROWDING, in CROWDING_REGIONS only.
+    crowding_retest: bool = True
     # Results beyond this |Sharpe| are artifacts (identifier fields etc.).
     max_plausible_sharpe: float = 5.0
     # After the last wave, how long to let the correlation engine finish.
@@ -630,6 +637,13 @@ class VolumeRunner:
         self.passing_path = self.output_dir / "passing.jsonl"
         self.summary_path = self.output_dir / "summary.json"
         self.correlations_path = self.output_dir / "correlations.jsonl"
+        self.power_pool_path = self.output_dir / "power_pool.jsonl"
+        self._underutilized = {
+            item.id: item.underutilized
+            for item in fields
+            if (item.region, item.universe, item.delay)
+            == (settings.config.region, settings.config.universe, settings.config.delay)
+        }
         import threading
 
         self._lock = threading.Lock()
@@ -751,8 +765,9 @@ class VolumeRunner:
         - A strong negative (Sharpe <= flip_sharpe) is retested with its sign
           inverted, except in cost-dominated regions where the flip loses too.
         - A near miss (Sharpe close to the bar but fitness or turnover
-          failing) is retested under another neutralization, with a longer
-          window, and (when turnover is meaningful) lightly smoothed.
+          failing) is retested under another neutralization, under CROWDING
+          risk neutralization, with a longer window, and (when turnover is
+          meaningful) lightly smoothed.
         - Artifacts are skipped: implausible |Sharpe| or a failed
           concentrated-weight check.
         """
@@ -786,6 +801,14 @@ class VolumeRunner:
             return children
         other = "SUBINDUSTRY" if variant.neutralization != "SUBINDUSTRY" else "INDUSTRY"
         children.append((text, variant.model_copy(update={"neutralization": other})))
+        if (
+            self.settings.crowding_retest
+            and variant.region.upper() in CROWDING_REGIONS
+            and variant.neutralization != "CROWDING"
+        ):
+            children.append(
+                (text, variant.model_copy(update={"neutralization": "CROWDING"}))
+            )
         longer = _lengthen_windows(text)
         if longer != text:
             children.append((longer, variant))
@@ -1098,6 +1121,39 @@ class VolumeRunner:
         worker.drain()
         return worker.counts()
 
+    def screen_power_pool(self) -> list[dict[str, Any]]:
+        """Rewrite power_pool.jsonl from the saved results (no login needed).
+
+        Separate from passing.jsonl: these alphas may fail the regular gates,
+        and still need their Power Pool correlation checked on BRAIN.
+        """
+
+        from .power_pool import candidates
+
+        # The correlation engine's PnL verdicts live in their own file.
+        pnl_checks = {
+            row.get("alpha_id"): row["pnl_check"]
+            for row in self._read_jsonl(self.correlations_path)
+            if row.get("pnl_check")
+        }
+        found = candidates(
+            (
+                {**row, "pnl_check": pnl_checks[row["alpha_id"]]}
+                if row.get("alpha_id") in pnl_checks
+                else row
+                for row in self._rows()
+            ),
+            thresholds=self.thresholds,
+            max_plausible_sharpe=self.settings.max_plausible_sharpe,
+            underutilized=self._underutilized,
+        )
+        if self.output_dir.is_dir():
+            self.power_pool_path.write_text(
+                "".join(json.dumps(row, default=str) + "\n" for row in found),
+                encoding="utf-8",
+            )
+        return found
+
     @staticmethod
     def _read_jsonl(path: Path) -> list[dict[str, Any]]:
         rows = []
@@ -1124,6 +1180,7 @@ class VolumeRunner:
             "results": len(rows),
             "with_metrics": len(scored),
             "passing": len(self._read_jsonl(self.passing_path)),
+            "power_pool_candidates": len(self.screen_power_pool()),
             "awaiting_correlation": len(CorrelationWorker(self).outstanding()),
             "this_run": stats,
             "compile_skipped_this_run": compile_errors,
@@ -1134,6 +1191,7 @@ class VolumeRunner:
             "failed_checks": dict(sorted(failures.items(), key=lambda kv: -kv[1])),
             "results_file": str(self.results_path),
             "passing_file": str(self.passing_path),
+            "power_pool_file": str(self.power_pool_path),
         }
 
 
