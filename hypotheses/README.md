@@ -30,7 +30,10 @@ beat 1.20. The short selling line stopped here.
 
 `china-1/` holds 18 China tests (TOP2000U, delay 1) for the China Alpha
 Competition: retail overtrading, analyst forecasts and profit quality. Check
-one with `--region CHN --universe TOP2000U --delay 1`. Not simulated yet.
+one with `--region CHN --universe TOP2000U --delay 1`. None passed on
+2026-12-25, but pairs beat single signals (best 1.38, quality with few lottery
+gains). `china-2/` blends more of those parts with equal weights, 12 tests, and
+is not simulated yet.
 `templates/china/single_field_screen.json` ranks one field at a time across
 whole datasets, to find building blocks rather than finished alphas.
 
