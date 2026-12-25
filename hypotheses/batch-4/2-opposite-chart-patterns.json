@@ -1,0 +1,67 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Stocks whose chart curves down recover, and those that curve up fade",
+    "economic_rationale": "Investors extrapolate shapes they can see. A 40-week chart that bends downward pushes some holders to give up, and one that bends upward attracts late buyers. When the stock looks more like the falling shape than the rising one, compared with its own past half-year, the overreaction should partly reverse.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "technical"
+    ],
+    "mechanisms": [
+      "mean_reversion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "chart pattern similarity"
+    ],
+    "horizon_days": 20,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "Plain six-month reversal does as well",
+      "One pattern alone does as well as the difference",
+      "Sharpe below 0.5 in the core test"
+    ],
+    "novelty_statement": "Uses pattern-matching scores with at most one recorded user, instead of returns. A consultant reports Sharpe 1.19 to 1.30 for eight related US versions; one of the two patterns here is a substitute."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 4,
+    "rationale": "Industry neutral so that a sector-wide trend does not dominate.",
+    "evidence_summary": "No results of ours. The consultant's versions all received a cluster warning.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Falling minus rising shape",
+      "expression": "group_rank(ts_quantile(subtract(descending_scallop_similarity_median_h40w, ascending_scallop_similarity_average_h40w), 126), industry)",
+      "rationale": "The core test."
+    },
+    {
+      "name": "Falling shape alone",
+      "expression": "group_rank(ts_quantile(descending_scallop_similarity_median_h40w, 126), industry)",
+      "rationale": "Control: one half."
+    },
+    {
+      "name": "Rising shape alone",
+      "expression": "group_rank(reverse(ts_quantile(ascending_scallop_similarity_average_h40w, 126)), industry)",
+      "rationale": "Control: the other half."
+    },
+    {
+      "name": "Plain six-month reversal",
+      "expression": "group_rank(reverse(one_twenty_day_total_return_dlr1), industry)",
+      "rationale": "Control: is this just buying losers?"
+    },
+    {
+      "name": "Other scallop shapes",
+      "expression": "group_rank(ts_quantile(subtract(inverted_ascending_scallop_similarity_average, inverted_descending_scallop_similarity_average), 126), industry)",
+      "rationale": "A close relative: the inverted shapes. In an inverted ascending scallop the rise is rolling over."
+    },
+    {
+      "name": "One-year comparison",
+      "expression": "group_rank(ts_quantile(subtract(descending_scallop_similarity_median_h40w, ascending_scallop_similarity_average_h40w), 250), industry)",
+      "rationale": "Compares with a full year, with less trading."
+    }
+  ]
+}

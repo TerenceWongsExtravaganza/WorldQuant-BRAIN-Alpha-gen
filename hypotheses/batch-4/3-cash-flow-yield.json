@@ -1,0 +1,69 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Companies priced low against the cash they produce do better than those that only look profitable",
+    "economic_rationale": "Reported profit can be shaped by accounting choices, while operating cash is harder to flatter. Investors watch earnings, so a low price against cash flow is noticed late. Measuring it against the whole value of the business, debt included, avoids favouring companies that borrowed heavily.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "valuation",
+      "fundamentals"
+    ],
+    "mechanisms": [
+      "relative_value"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "cash flow yield",
+      "earnings yield"
+    ],
+    "horizon_days": 120,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "Earnings yield does as well as cash flow yield",
+      "The effect disappears within size groups",
+      "Sharpe below 0.5 in the core test"
+    ],
+    "novelty_statement": "Value is well known, so correlation may be high. This field has two recorded users. BRAIN's summary of a published paper says the highest cash flow stocks beat the lowest by over 10% a year, more than profit measures did."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 4,
+    "rationale": "Industry neutral because normal cash yields differ greatly by industry.",
+    "evidence_summary": "No results of ours. The field covers 68% of stocks.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Cash flow yield",
+      "expression": "group_rank(ts_backfill(oth685_91v, 120), industry)",
+      "rationale": "The core test."
+    },
+    {
+      "name": "Earnings yield instead",
+      "expression": "group_rank(earnings_yield_smartest_fy1, industry)",
+      "rationale": "Control: ordinary value based on profit."
+    },
+    {
+      "name": "Within size groups",
+      "expression": "group_rank(ts_backfill(oth685_91v, 120), bucket(rank(market_capitalization_dlr1), range=\"0.1,1,0.1\"))",
+      "rationale": "Checks that it isn't only a small-company effect."
+    },
+    {
+      "name": "Against its own year",
+      "expression": "group_rank(ts_zscore(ts_backfill(oth685_91v, 120), 250), industry)",
+      "rationale": "Cheap against its own past instead of peers."
+    },
+    {
+      "name": "Cash yield above earnings yield",
+      "expression": "group_rank(subtract(group_rank(ts_backfill(oth685_91v, 120), industry), group_rank(earnings_yield_smartest_fy1, industry)), industry)",
+      "rationale": "The strictest version: cash looks better than profit."
+    },
+    {
+      "name": "Improving cash yield",
+      "expression": "group_rank(ts_delta(ts_backfill(oth685_91v, 120), 120), industry)",
+      "rationale": "Change over half a year instead of level."
+    }
+  ]
+}

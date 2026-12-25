@@ -1,0 +1,67 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Heavy insider selling matters after a delay, not at once",
+    "economic_rationale": "Insiders avoid selling just before bad news because it attracts lawsuits. Research on insider trades finds that sales rise several quarters before earnings growth ends. Investors dismiss the selling as routine when nothing happens, so the weakness arrives when attention has moved on.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "alternative_data"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "corporate_action"
+    ],
+    "data_concepts": [
+      "insider transactions"
+    ],
+    "horizon_days": 120,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "Undelayed selling does as well as delayed selling",
+      "The result comes only from companies whose insiders always sell",
+      "Sharpe below 0.5 in the core test"
+    ],
+    "novelty_statement": "Most insider ideas use buying, or act at once. This skips the most recent six months. The field has no recorded users."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 4,
+    "rationale": "Industry neutral because share-based pay, and so routine selling, differs by industry.",
+    "evidence_summary": "Our batch 2 insider buying tests reached only 0.39, so this uses selling, which covers 83% of stocks against 20% to 44% for purchases.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Selling, six months later",
+      "expression": "group_rank(reverse(ts_delay(total_sale_tx_count_250d, 125)), industry)",
+      "rationale": "The core test."
+    },
+    {
+      "name": "Selling, no delay",
+      "expression": "group_rank(reverse(total_sale_tx_count_250d), industry)",
+      "rationale": "Control: acts at once."
+    },
+    {
+      "name": "Selling, one year later",
+      "expression": "group_rank(reverse(ts_delay(total_sale_tx_count_250d, 250)), industry)",
+      "rationale": "Does the effect last, or fade?"
+    },
+    {
+      "name": "Unusual selling, six months later",
+      "expression": "group_rank(reverse(ts_delay(ts_zscore(total_sale_tx_count_250d, 250), 125)), industry)",
+      "rationale": "Removes companies whose insiders always sell."
+    },
+    {
+      "name": "Top five sellers",
+      "expression": "group_rank(reverse(ts_delay(top5_insider_sale_transaction_count_lookback_250, 125)), industry)",
+      "rationale": "A close relative: the most active insiders."
+    },
+    {
+      "name": "Within size groups",
+      "expression": "group_rank(reverse(ts_delay(total_sale_tx_count_250d, 125)), bucket(rank(market_capitalization_dlr1), range=\"0.1,1,0.1\"))",
+      "rationale": "Large companies have more insiders, so compare like with like."
+    }
+  ]
+}

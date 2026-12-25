@@ -10,9 +10,12 @@ is round 1 of its own campaign, with six candidates.
 BRAIN forum notes. Each stays within 3 fields and 8 operators, so its alphas
 can also qualify for Power Pool. All four were rejected on 2026-12-24.
 
-`batch-3/` tries to repair kqGqxW7z, the one lead from the high-volume run: 12
+`batch-3/` tried to repair kqGqxW7z, the one lead from the high-volume run: 12
 tests that change one thing at a time. `3-larger-stocks.json` needs the two
 datasets cached for TOP1000 first:
 
     python run_alpha_research.py fetch-fields insider_feats --universe TOP1000
     python run_alpha_research.py fetch-fields short_interest_pred --universe TOP1000
+
+`batch-4/` holds four more ideas, 24 tests, within the same limits. Not
+simulated yet.
