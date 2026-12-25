@@ -41,32 +41,32 @@
   "candidates": [
     {
       "name": "Quality, ratings, few lottery gains",
-      "expression": "group_rank(subtract(add(group_rank(ts_mean(ts_backfill(vec_avg(mdl138_4idpqc), 60), 20), industry), group_rank(ts_mean(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), 20), industry)), group_rank(ts_mean(mdl175_gainvariance60, 20), industry)), industry)",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), group_rank(ts_mean(mdl175_gainvariance60, 20), industry)), industry)",
       "rationale": "Three separate reasons, all with wide coverage."
     },
     {
       "name": "Same, plus target price room",
-      "expression": "group_rank(subtract(add(add(group_rank(ts_mean(ts_backfill(vec_avg(mdl138_4idpqc), 60), 20), industry), group_rank(ts_mean(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), 20), industry)), group_rank(ts_mean(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), 20), industry)), group_rank(ts_mean(mdl175_gainvariance60, 20), industry)), industry)",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), group_rank(ts_mean(mdl175_gainvariance60, 20), industry)), industry)",
       "rationale": "Adds the only part that made money in 2015."
     },
     {
       "name": "Same, plus low skewness",
-      "expression": "group_rank(subtract(add(add(group_rank(ts_mean(ts_backfill(vec_avg(mdl138_4idpqc), 60), 20), industry), group_rank(ts_mean(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), 20), industry)), group_rank(ts_mean(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), 20), industry)), add(group_rank(ts_mean(mdl175_gainvariance60, 20), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_gainvariance60, 20), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
       "rationale": "A second lottery measure, unrelated to volatility."
     },
     {
       "name": "Quality, ratings, no trading jump or skewness",
-      "expression": "group_rank(subtract(add(group_rank(ts_mean(ts_backfill(vec_avg(mdl138_4idpqc), 60), 20), industry), group_rank(ts_mean(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), 20), industry)), add(group_rank(ts_mean(mdl175_davol20, 5), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), add(group_rank(ts_mean(mdl175_davol20, 5), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
       "rationale": "Drops the volatility measure, which lost most in 2015."
     },
     {
       "name": "Quality, ratings, forecasts, few lottery gains",
-      "expression": "group_rank(subtract(add(add(group_rank(ts_mean(ts_backfill(vec_avg(mdl138_4idpqc), 60), 20), industry), group_rank(ts_mean(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), 20), industry)), group_rank(ts_mean(ts_backfill(vec_avg(monthly_consensus_change_score), 60), 20), industry)), group_rank(ts_mean(mdl175_gainvariance60, 20), industry)), industry)",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(monthly_consensus_change_score), 60), industry))), group_rank(ts_mean(mdl175_gainvariance60, 20), industry)), industry)",
       "rationale": "Uses both analyst signs."
     },
     {
       "name": "All seven parts",
-      "expression": "group_rank(subtract(add(add(add(group_rank(ts_mean(ts_backfill(vec_avg(mdl138_4idpqc), 60), 20), industry), group_rank(ts_mean(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), 20), industry)), group_rank(ts_mean(ts_backfill(vec_avg(monthly_consensus_change_score), 60), 20), industry)), group_rank(ts_mean(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), 20), industry)), add(add(group_rank(ts_mean(mdl175_gainvariance60, 20), industry), group_rank(ts_mean(mdl175_davol20, 5), industry)), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "expression": "group_rank(subtract(add(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), add(group_rank(ts_backfill(vec_avg(monthly_consensus_change_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_gainvariance60, 20), industry), add(group_rank(ts_mean(mdl175_davol20, 5), industry), group_rank(ts_mean(mdl175_skewness, 20), industry)))), industry)",
       "rationale": "The widest blend. If this isn't best, the extra parts add nothing."
     }
   ]
