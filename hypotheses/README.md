@@ -37,7 +37,9 @@ best reached 2.00, but its production correlation is 0.80.
 `china-3/` tests forum mood and fading attention with STATISTICAL
 neutralization, 12 tests: falling search interest reached 2.07 but fails the
 robust-universe checks, and hopeful forum mood lost money. `china-4/` blends
-search interest with quality and ratings, 12 tests, not simulated yet.
+search interest with quality and ratings, 12 tests: STATISTICAL neutralization
+lifted them to 2.99-4.28, with production correlation still to be checked.
+`china-5/` tests robustness and different parts, 12 tests, not simulated yet.
 `templates/china/single_field_screen.json` ranks one field at a time across
 whole datasets, to find building blocks rather than finished alphas.
 
