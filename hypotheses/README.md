@@ -46,6 +46,9 @@ check BRAIN stores (3.28-3.84). `china-6/` swaps the parts of the best one:
 12 tests, not simulated yet.
 `templates/china/single_field_screen.json` ranks one field at a time across
 whole datasets, to find building blocks rather than finished alphas.
+`templates/china/own_history_screen.json` ranks how unusual each field is against
+its own past year, the form in which fading portfolio activity was found.
+Parts are chosen on 2014-2020 and confirmed on 2021-2023 in both screens.
 
 ## Submission bar
 
