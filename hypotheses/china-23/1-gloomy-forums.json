@@ -28,7 +28,7 @@
       "Any year from 2018 is negative",
       "Daily PnL correlation of 0.70 or more with a named alpha"
     ],
-    "novelty_statement": "Forum mood is a measure none of the passing alphas use. Four of the eight use neither steady trading nor virtual portfolio activity."
+    "novelty_statement": "Forum mood is a measure none of the passing alphas use. Only one of the eight uses steady trading and none uses virtual portfolio activity."
   },
   "settings": {
     "neutralization": "STATISTICAL",
