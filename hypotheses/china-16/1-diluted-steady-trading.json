@@ -1,0 +1,83 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Improving companies with steady trading and no lottery appeal outperform",
+    "economic_rationale": "Private investors in China chase shares that have just become active and neglect cheap companies whose profits are improving. Value says the price is low, profit against its own history says the company is not failing, and quiet trading says the crowd has not noticed.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "valuation",
+      "fundamentals",
+      "technical"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "performance deviation",
+      "target price",
+      "earnings momentum",
+      "volatility of traded value",
+      "skewness"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "Production correlation stays above 0.70",
+      "Subindustry peers keep less than 75% of the Sharpe",
+      "Any of the last three years is negative"
+    ],
+    "novelty_statement": "Steady trading gives strength in narrow groups. The other parts should pull the blend away from the one alpha it resembles."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 10,
+    "rationale": "Same settings as the best blends so far.",
+    "evidence_summary": "china-1: quality with few lottery gains 1.38, quality with rising forecasts 1.32, rating changes 1.02, lottery gains reversed 1.02, skewness reversed 0.90, target price room 0.84 (the only one positive in 2015). Quality alone 0.33. china-2: quality, ratings and target price less trading jump and skewness 2.00 (INDUSTRY), too crowded at 0.80. china-3 (STATISTICAL): falling search interest 2.07 but 27% turnover and weak robust-universe result; comment mood -1.97, negative every year. china-4 (STATISTICAL): quality, ratings, target price less search and skewness 4.28, failing only robust-universe Sharpe (1.58 against 1.71); the version with trading jumps in place of search 2.99 with no failed checks. china-5 (STATISTICAL): cheap with profit above its norm and no trading jump 3.28, positive all ten years, no failed checks. Blends using search data keep missing the robust-universe check when they get stronger. china-6: 9 of 12 swaps kept every stored check. Production correlations so far: 0.73 cheap with profit and no trading jump, 0.73 quality, ratings and forecasts less search, 0.78 quality and ratings less search and turnover. The limit is 0.70. china-7: decay 15 halves turnover, raises margin on all six and keeps 82-100% of Sharpe. Closer peers mostly hurt. Field screen, chosen on 2014-2020: gain to loss variance ratio, P/E against its own history and rating-change rank held up best afterwards. Finished screen of 1,804 fields, chosen on 2014-2020: volatility of traded value had robust-universe Sharpe -2.06 against a -1.32 limit, and -2.45 after 2020. News popularity -1.82 against -1.13, and -2.43 after 2020. The gap between two buying-pressure measures (mdl175_rbra) -2.96 after 2020. china-10: Grza2EkO 3.81 and xAG6LXxw 3.80 have no failed checks. Their trading parts were picked from the screen on the same history, so the Sharpes are probably flattering. china-12: Grza2EkO and xAG6LXxw passed fragility tests, but xAG6LXxw has production correlation 0.757. Every blend with the value rank checked so far is above 0.70, so this batch uses data few alphas use. china-13: default-model growth with target price and steady trading 2.84 (j2GRWrVZ); earnings quality momentum with target price and few limit days 2.37, missing only on returns (88J97eGm). The other new parts were weak or worked backwards. Alphas with low turnover or steady trading have production correlation of 0.76 or more; mL73JjG2, with sudden trading and skewness, has 0.67. 9qMv2Yz2 (mL73JjG2 at decay 15): Sharpe 2.81, production correlation 0.6427. Its faster parent failed with subindustry peers (1.91 of 2.99). Its sector-peer version is already known: 2.83 (E5z7j1PG). 9qMv2Yz2 failed its own test: 2.04 with subindustry peers against 2.11 needed. Steady trading is the part that survives narrow peer groups (Grza2EkO 3.05, xAG6LXxw 3.52), but Grza2EkO sits at 0.80 with one production alpha.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Quality, ratings, target price, steady trading, no rush",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_02dtsvt, 20), industry), group_rank(ts_mean(mdl175_davol20, 5), industry))), industry)",
+      "rationale": "Halfway between Grza2EkO and mL73JjG2."
+    },
+    {
+      "name": "Quality, ratings, target price, steady trading, few lottery gains",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_02dtsvt, 20), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "The same with the other crowd part."
+    },
+    {
+      "name": "Quality, earnings momentum, target price, steady trading, few limit days",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(recent_earnings_momentum_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_02dtsvt, 20), industry), group_rank(ts_mean(limit_activation_flag, 60), industry))), industry)",
+      "rationale": "RRzQaGMg with steady trading for skewness."
+    },
+    {
+      "name": "Quality, earnings momentum, steady trading, few lottery gains",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(recent_earnings_momentum_score), 60), industry)), add(group_rank(ts_mean(mdl175_02dtsvt, 20), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "No analyst data."
+    },
+    {
+      "name": "Quality, growth, target price, steady trading, few one-sided jumps",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(star_sr_growth, 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_02dtsvt, 20), industry), group_rank(ts_mean(mdl175_gainlossvarianceratio20, 20), industry))), industry)",
+      "rationale": "Three different company parts."
+    },
+    {
+      "name": "EBITDA, ratings, steady trading, few limit days",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), add(group_rank(ts_mean(mdl175_02dtsvt, 20), industry), group_rank(ts_mean(limit_activation_flag, 60), industry))), industry)",
+      "rationale": "Shares only steady trading with Grza2EkO."
+    },
+    {
+      "name": "Return on assets, earnings momentum, steady trading, balanced buying",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_aor_4idpq), 60), industry), group_rank(ts_backfill(vec_avg(recent_earnings_momentum_score), 60), industry)), add(group_rank(ts_mean(mdl175_02dtsvt, 20), industry), group_rank(ts_mean(mdl175_rbra, 20), industry))), industry)",
+      "rationale": "Shares only steady trading with Grza2EkO."
+    },
+    {
+      "name": "Quality, ratings, steady trading, few newcomers",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), add(group_rank(ts_mean(mdl175_02dtsvt, 20), industry), group_rank(ts_mean(divide(oth561_basic_stat_first_buy_user_num, oth561_basic_stat_total_active_user_num), 20), industry))), industry)",
+      "rationale": "First-time buyers instead of target price."
+    }
+  ]
+}
