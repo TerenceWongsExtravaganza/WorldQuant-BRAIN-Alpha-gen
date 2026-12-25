@@ -1,0 +1,17 @@
+[
+ "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), subindustry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), subindustry)), group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), subindustry)), subindustry)",
+ "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 120), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 120), industry)), group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 40), 250), industry)), industry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), industry), group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), industry)), industry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), industry)), industry)",
+ "group_rank(add(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), industry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), subindustry), add(group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 20), 250), subindustry), group_rank(ts_zscore(ts_mean(mdl175_tvp, 20), 250), subindustry))), subindustry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 120), industry), add(group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 40), 250), industry), group_rank(ts_zscore(ts_mean(mdl175_tvp, 40), 250), industry))), industry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), industry), group_rank(ts_zscore(ts_mean(mdl175_tvp, 20), 250), industry)), industry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), industry), group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 20), 250), industry)), industry)",
+ "group_rank(reverse(add(group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 20), 250), industry), group_rank(ts_zscore(ts_mean(mdl175_tvp, 20), 250), industry))), industry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), subindustry), add(group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), subindustry), group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 20), 250), subindustry))), subindustry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 120), industry), add(group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 40), 250), industry), group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 40), 250), industry))), industry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), industry), group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 20), 250), industry)), industry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), industry), group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), industry)), industry)",
+ "group_rank(reverse(add(group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), industry), group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 20), 250), industry))), industry)"
+]
