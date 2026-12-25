@@ -1,0 +1,28 @@
+{
+ "templates": [
+  "group_rank(subtract({good}, {bad}), industry)"
+ ],
+ "slots": {
+  "good": [
+   "add(group_rank(ts_backfill(vec_avg(mdl138_pdi3_sale), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_pdi3_sale), 60), industry), group_rank(ts_backfill(divide(vec_avg(latest_implied_valuation_price), vec_avg(prior_close_price)), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_er_4idp), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_er_4idp), 60), industry), group_rank(ts_backfill(divide(vec_avg(latest_implied_valuation_price), vec_avg(prior_close_price)), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_qpdi3_berry), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_qpdi3_berry), 60), industry), group_rank(ts_backfill(divide(vec_avg(latest_implied_valuation_price), vec_avg(prior_close_price)), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_qpdi3_cfroa), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_qpdi3_cfroa), 60), industry), group_rank(ts_backfill(divide(vec_avg(latest_implied_valuation_price), vec_avg(prior_close_price)), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_qpdi3_gross_margin), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_qpdi3_gross_margin), 60), industry), group_rank(ts_backfill(divide(vec_avg(latest_implied_valuation_price), vec_avg(prior_close_price)), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_qpdi3_int_cover), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))",
+   "add(group_rank(ts_backfill(vec_avg(mdl138_qpdi3_int_cover), 60), industry), group_rank(ts_backfill(divide(vec_avg(latest_implied_valuation_price), vec_avg(prior_close_price)), 60), industry))",
+   "add(group_rank(ts_backfill(star_sr_growth, 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))",
+   "add(group_rank(ts_backfill(star_sr_growth, 60), industry), group_rank(ts_backfill(divide(vec_avg(latest_implied_valuation_price), vec_avg(prior_close_price)), 60), industry))"
+  ],
+  "bad": [
+   "add(group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 20), 250), industry), group_rank(ts_zscore(ts_mean(mdl175_peindu, 20), 250), industry))",
+   "add(group_rank(ts_zscore(ts_mean(mdl175_ivp, 20), 250), industry), group_rank(ts_zscore(ts_mean(mdl175_chaikinoscillator, 20), 250), industry))",
+   "add(group_rank(ts_zscore(ts_mean(mdl175_swingindex, 20), 250), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))"
+  ]
+ }
+}
