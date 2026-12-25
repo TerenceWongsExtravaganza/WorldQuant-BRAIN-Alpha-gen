@@ -25,8 +25,14 @@ the stock's own past year gave 1.11, and adding a falling chart shape to the
 60-day level gave 1.22, but both lost money or were flat in 2023.
 
 `batch-6/` pairs short selling with accruals and buyback scores and tests those
-scores alone, 12 tests. It assumes a high score is the good side, which the
-field descriptions don't state. Not simulated yet.
+scores alone, 12 tests. None passed; the accruals score lost money and nothing
+beat 1.20. The short selling line stopped here.
+
+`china-1/` holds 18 China tests (TOP2000U, delay 1) for the China Alpha
+Competition: retail overtrading, analyst forecasts and profit quality. Check
+one with `--region CHN --universe TOP2000U --delay 1`. Not simulated yet.
+`templates/china/single_field_screen.json` ranks one field at a time across
+whole datasets, to find building blocks rather than finished alphas.
 
 ## Submission bar
 
@@ -38,3 +44,8 @@ Set before batch 6 ran, for alphas from these files. All of it must hold:
 - Power Pool correlation under 0.5
 - Close variants (another peer group or window) keep at least 75% of the Sharpe
 - It beats each of its parts alone
+
+China alphas use BRAIN's own China limits instead of 1.58: Sharpe 2.07 overall
+and over the last 2 years, returns 8%, fitness 1.0, and the robust-universe
+checks. For fields found by the screen, the choice uses 2014 to 2020 only, and
+2021 to 2023 then has to confirm it.
