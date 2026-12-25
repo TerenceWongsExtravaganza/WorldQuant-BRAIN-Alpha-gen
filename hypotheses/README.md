@@ -32,10 +32,12 @@ beat 1.20. The short selling line stopped here.
 Competition: retail overtrading, analyst forecasts and profit quality. Check
 one with `--region CHN --universe TOP2000U --delay 1`. None passed on
 2026-12-25, but pairs beat single signals (best 1.38, quality with few lottery
-gains). `china-2/` blends more of those parts with equal weights, 12 tests, and
-is not simulated yet.
+gains). `china-2/` blends more of those parts with equal weights, 12 tests: the
+best reached 2.00, but its production correlation is 0.80.
 `china-3/` tests forum mood and fading attention with STATISTICAL
-neutralization, 12 tests, not simulated yet.
+neutralization, 12 tests: falling search interest reached 2.07 but fails the
+robust-universe checks, and hopeful forum mood lost money. `china-4/` blends
+search interest with quality and ratings, 12 tests, not simulated yet.
 `templates/china/single_field_screen.json` ranks one field at a time across
 whole datasets, to find building blocks rather than finished alphas.
 
