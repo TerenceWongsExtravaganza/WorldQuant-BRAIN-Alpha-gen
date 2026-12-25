@@ -328,5 +328,35 @@ class HandoffCommandTests(unittest.TestCase):
         self.assertTrue(plan.call_args.kwargs["campaign_round"])
 
 
+class ScopedFieldTests(unittest.TestCase):
+    def test_same_field_cached_for_two_universes(self):
+        from alpha_orchestrator.fastexpr import FastExprCompiler
+        from alpha_orchestrator.handoff import load_round
+        from alpha_orchestrator.models import BrainConfig
+
+        catalog = CatalogService()
+        small = [
+            field.model_copy(update={"universe": "TOP1000"})
+            for field in catalog.fields
+            if field.id == "nws18_qep"
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "round-1.json"
+            path.write_text(json.dumps(ROUND_ONE), encoding="utf-8")
+            for fields in (catalog.fields + small, small + catalog.fields):
+                compiler = FastExprCompiler(
+                    operators=catalog.operators, fields=fields
+                )
+                for universe in ("TOP3000", "TOP1000"):
+                    proposal, _ = load_round(
+                        path,
+                        config=BrainConfig(universe=universe),
+                        compiler=compiler,
+                    )
+                    for item in proposal.candidates:
+                        item, _ = compiler.repair_redundant_vector_reducers(item)
+                        compiler.compile(item)
+
+
 if __name__ == "__main__":
     unittest.main()
