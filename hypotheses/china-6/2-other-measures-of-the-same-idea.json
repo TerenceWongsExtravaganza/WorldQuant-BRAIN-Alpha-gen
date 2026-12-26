@@ -1,0 +1,71 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "The idea survives when each measure is swapped for another",
+    "economic_rationale": "Private investors in China chase shares that have just become active and neglect cheap companies whose profits are improving. Value says the price is low, profit against its own history says the company is not failing, and quiet trading says the crowd has not noticed.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "valuation",
+      "fundamentals"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "valuation score",
+      "performance deviation",
+      "turnover rate",
+      "rating changes"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "Swapping the value or profit measure breaks the result",
+      "Blends correlate above 0.7 with the ones already found",
+      "Any of the last three years is negative"
+    ],
+    "novelty_statement": "Avoids search data, which starts in 2016, and builds alphas that differ from the first four candidates."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 0,
+    "rationale": "Raised every china-4 blend tested both ways by 1.0 to 1.5.",
+    "evidence_summary": "china-1: quality with few lottery gains 1.38, quality with rising forecasts 1.32, rating changes 1.02, lottery gains reversed 1.02, skewness reversed 0.90, target price room 0.84 (the only one positive in 2015). Quality alone 0.33. china-2: quality, ratings and target price less trading jump and skewness 2.00 (INDUSTRY), too crowded at 0.80. china-3 (STATISTICAL): falling search interest 2.07 but 27% turnover and weak robust-universe result; comment mood -1.97, negative every year. china-4 (STATISTICAL): quality, ratings, target price less search and skewness 4.28, failing only robust-universe Sharpe (1.58 against 1.71); the version with trading jumps in place of search 2.99 with no failed checks. china-5 (STATISTICAL): cheap with profit above its norm and no trading jump 3.28, positive all ten years, no failed checks. Blends using search data keep missing the robust-universe check when they get stronger.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Dividend yield, profit, no trading jump",
+      "expression": "group_rank(subtract(add(group_rank(ts_mean(dividend_yield_percent_current, 20), industry), group_rank(ts_backfill(vec_avg(mdl138_in_4idp), 60), industry)), group_rank(ts_mean(mdl175_davol20, 5), industry)), industry)",
+      "rationale": "Dividend yield as the value measure."
+    },
+    {
+      "name": "Profit, ratings, cheap on sales, no trading jump",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_in_4idp), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), add(group_rank(ts_mean(market_to_sales_ratio_current, 20), industry), group_rank(ts_mean(mdl175_davol20, 5), industry))), industry)",
+      "rationale": "Price to sales as the value measure."
+    },
+    {
+      "name": "Growth forecasts, cheap, low turnover",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(three_year_cagr_forecast_score), 60), industry), group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), industry)), group_rank(ts_mean(mdl175_stoa, 20), industry)), industry)",
+      "rationale": "Expected growth in place of past profit."
+    },
+    {
+      "name": "EBITDA above its norm, cheap, few newcomers",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), industry), group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), industry)), group_rank(ts_mean(divide(oth561_basic_stat_first_buy_user_num, oth561_basic_stat_total_active_user_num), 20), industry)), industry)",
+      "rationale": "A different profit measure and crowd measure."
+    },
+    {
+      "name": "Cash flow above its norm, cheap, no trading jump",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_ofc_4idp), 60), industry), group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), industry)), group_rank(ts_mean(mdl175_davol20, 5), industry)), industry)",
+      "rationale": "Cash instead of profit."
+    },
+    {
+      "name": "Return on assets, dividend yield, quiet trading",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_aor_4idpq), 60), industry), group_rank(ts_mean(dividend_yield_percent_current, 20), industry)), add(group_rank(ts_mean(mdl175_skewness, 20), industry), group_rank(ts_mean(mdl175_stoa, 20), industry))), industry)",
+      "rationale": "Shares no field with the first candidate."
+    }
+  ]
+}

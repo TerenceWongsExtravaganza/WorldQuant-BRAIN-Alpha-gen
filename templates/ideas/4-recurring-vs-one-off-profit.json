@@ -1,0 +1,43 @@
+{
+  "templates": [
+    "group_rank(subtract(group_rank(ts_backfill({r}, lookback=120), {g}), group_rank(ts_backfill({o}, lookback=120), {g})), {g})",
+    "group_rank(ts_rank(subtract(rank(ts_backfill({r}, lookback=120)), rank(ts_backfill({o}, lookback=120))), {d}), {g})",
+    "group_rank(ts_delta(subtract(rank(ts_backfill({r}, lookback=120)), rank(ts_backfill({o}, lookback=120))), {d}), {g})",
+    "group_rank(reverse(ts_corr(ts_backfill({r}, lookback=120), ts_backfill({o}, lookback=120), {d})), {g})",
+    "group_rank(multiply(group_rank(ts_backfill({r}, lookback=120), {g}), group_rank(reverse(ts_backfill({v}, lookback=120)), {g})), {g})"
+  ],
+  "slots": {
+    "r": [
+      "net_operating_profit_growth_rate",
+      "nopat_as_percent_change",
+      "nopat_margin_change",
+      "nopat_per_share_growth",
+      "operating_return_on_assets_change",
+      "operating_return_on_equity_change",
+      "operating_return_on_invested_capital_change",
+      "operating_return_on_noa_change",
+      "operating_return_on_noncore_change",
+      "operating_return_on_operating_assets_change",
+      "recurring_income_growth_rate",
+      "recurring_income_per_share_growth",
+      "recurring_profit_margin_change",
+      "recurring_return_on_assets_change",
+      "recurring_return_on_equity_change",
+      "recurring_return_on_invested_capital_change",
+      "recurring_return_on_noncore_capital_change",
+      "recurring_return_on_operating_assets_change",
+      "recurring_rooa_yearly_change"
+    ],
+    "o": [
+      "mean_transitory_income_to_sales_change",
+      "transitory_income_growth_rate",
+      "transitory_return_on_equity_change",
+      "nonoperating_income_growth_rate",
+      "mean_nonoperating_income_to_sales_change"
+    ],
+    "v": [
+      "recurring_return_on_assets_relative_volatility",
+      "operating_return_on_assets_volatility"
+    ]
+  }
+}

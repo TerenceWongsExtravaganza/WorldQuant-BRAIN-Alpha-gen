@@ -1,0 +1,45 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Broad peer groups make the improving-company signal steadier in China",
+    "economic_rationale": "Private investors in China chase shares that have just become active and neglect cheap companies whose profits are improving. Value says the price is low, profit against its own history says the company is not failing, and quiet trading says the crowd has not noticed.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "valuation",
+      "fundamentals"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "performance deviation",
+      "rating changes",
+      "target price",
+      "turnover rate",
+      "skewness"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "Slower trading keeps less than 75% of 3.33 (2.50)"
+    ],
+    "novelty_statement": "The last fragility test for E5z7LE2G."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 15,
+    "rationale": "Changes only the decay.",
+    "evidence_summary": "china-1: quality with few lottery gains 1.38, quality with rising forecasts 1.32, rating changes 1.02, lottery gains reversed 1.02, skewness reversed 0.90, target price room 0.84 (the only one positive in 2015). Quality alone 0.33. china-2: quality, ratings and target price less trading jump and skewness 2.00 (INDUSTRY), too crowded at 0.80. china-3 (STATISTICAL): falling search interest 2.07 but 27% turnover and weak robust-universe result; comment mood -1.97, negative every year. china-4 (STATISTICAL): quality, ratings, target price less search and skewness 4.28, failing only robust-universe Sharpe (1.58 against 1.71); the version with trading jumps in place of search 2.99 with no failed checks. china-5 (STATISTICAL): cheap with profit above its norm and no trading jump 3.28, positive all ten years, no failed checks. Blends using search data keep missing the robust-universe check when they get stronger. china-6: 9 of 12 swaps kept every stored check. Production correlations so far: 0.73 cheap with profit and no trading jump, 0.73 quality, ratings and forecasts less search, 0.78 quality and ratings less search and turnover. The limit is 0.70. china-7: decay 15 halves turnover, raises margin on all six and keeps 82-100% of Sharpe. Closer peers mostly hurt. Field screen, chosen on 2014-2020: gain to loss variance ratio, P/E against its own history and rating-change rank held up best afterwards. china-8: mL73JjG2 failed its fragility test, 1.91 with subindustry peers against 2.24 required. Sector peers gave 3.33 (E5z7LE2G) and were noticed only after seeing the results, so they need their own tests.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Sector peers, slower",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), sector), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), sector), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), sector))), add(group_rank(ts_mean(mdl175_davol20, 5), sector), group_rank(ts_mean(mdl175_skewness, 20), sector))), sector)",
+      "rationale": "Changes only the decay, from 0 to 15."
+    }
+  ]
+}

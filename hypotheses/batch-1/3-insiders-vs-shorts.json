@@ -1,0 +1,69 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Insiders buying while shorts build up beats either alone",
+    "economic_rationale": "Company insiders know the business, and short sellers know the bear case. When short interest is above what a model predicts but insiders buy more than they usually do, insiders are betting their own money against a public bear case. If they are right, shorts must buy back, which adds to the recovery. When insiders sell while shorts build up, both informed groups agree and the stock should lag.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "alternative_data",
+      "liquidity_flows"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "corporate_action"
+    ],
+    "data_concepts": [
+      "insider transactions",
+      "short interest surprise"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "Insider buying works equally well whether short interest is high or low",
+      "Sharpe below 0.5 for the interaction measures",
+      "Most of the return comes from a few stocks or a few days"
+    ],
+    "novelty_statement": "Insider buying and short interest are each well studied. The interaction is less common, and the insider ratio fields have at most one BRAIN user each."
+  },
+  "settings": {
+    "neutralization": "SUBINDUSTRY",
+    "decay": 10,
+    "rationale": "Subindustry neutral because insider selling habits differ by type of company; longer decay because insider trades are rare and play out over months.",
+    "evidence_summary": "No results exist yet for this hypothesis, so these are starting values chosen from the mechanism.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Insider buying only",
+      "expression": "group_rank(ts_zscore(top20_buy_to_sell_txn_ratio_lookback_60_filled, 250), subindustry)",
+      "rationale": "The baseline: insider buying compared with the same company's own past year."
+    },
+    {
+      "name": "Buying into heavy shorting",
+      "expression": "group_rank(multiply(group_rank(ts_zscore(top20_buy_to_sell_txn_ratio_lookback_60_filled, 250), subindustry), group_rank(short_interest_surprise_ratio, subindustry)), subindustry)",
+      "rationale": "The core test: highest where insiders buy unusually much and shorts are above the predicted level."
+    },
+    {
+      "name": "Insiders against shorts, difference",
+      "expression": "group_rank(subtract(ts_rank(top20_buy_to_sell_txn_ratio_lookback_60_filled, 250), ts_rank(short_interest_surprise_ratio, 250)), subindustry)",
+      "rationale": "The competing view: insider buying is better when shorts are leaving. Only this or the core test can be right."
+    },
+    {
+      "name": "Trade only when shorts surprise",
+      "expression": "trade_when(greater(abs(ts_zscore(short_interest_surprise_ratio, 60)), 1), group_rank(ts_zscore(buy_sell_tx_count_ratio_all_60d_filled, 250), subindustry), -1)",
+      "rationale": "Uses all insiders and updates only when short interest is unusual."
+    },
+    {
+      "name": "Top five insiders",
+      "expression": "group_rank(multiply(rank(ts_mean(buy_sell_ratio_top5_60d_filled, 20)), rank(ts_mean(short_interest_surprise_ratio, 20))), subindustry)",
+      "rationale": "The most senior insiders should know most, so the effect should be at least as strong here."
+    },
+    {
+      "name": "Insider and short trends diverge",
+      "expression": "group_rank(reverse(ts_corr(buy_sell_tx_count_ratio_all_60d_filled, short_interest_surprise_ratio, 120)), subindustry)",
+      "rationale": "High where insider buying and short surprises have moved in opposite directions for six months."
+    }
+  ]
+}

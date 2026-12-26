@@ -495,6 +495,21 @@ class VolumeRunnerTests(unittest.TestCase):
         self.assertEqual(calls["multi"], 0)
         self.assertEqual(summary["this_run"]["stopped"], "STOP file")
 
+    def test_correlation_checks_can_wait_for_a_later_recheck(self):
+        fake, calls = _fake_ace(lambda expression: 1.6)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            summary = runner.run(correlation_worker=False)
+            self.assertEqual(calls["corr"], 0)
+            self.assertEqual(calls["multi"], 10)
+            self.assertGreater(summary["this_run"]["awaiting_correlation"], 0)
+            self.assertFalse(runner.passing_path.exists())
+            runner.recheck_pending_correlations()
+            self.assertGreater(calls["corr"], 0)
+            self.assertTrue(runner.passing_path.read_text())
+
     def test_missing_pnl_never_passes(self):
         fake, calls = _fake_ace(lambda expression: 1.0)
 
@@ -579,6 +594,31 @@ class VolumeRunnerTests(unittest.TestCase):
             summary = self._runner(tmp, 100, ["rank(ts_mean({x}, {d}))"]).run()
             self.assertIn("stopped", summary["this_run"])
             self.assertFalse((Path(tmp) / "results.jsonl").exists())
+
+
+class NamedSlotTests(unittest.TestCase):
+    def test_grouped_options_stay_together(self):
+        from alpha_orchestrator.volume import expand_templates, fill_slots
+
+        slots = {"o": [{"a": "a1", "b": "b1"}, {"a": "a2", "b": "b2"}], "s": ["p", "q"]}
+        filled = fill_slots(["add({o.a}, {o.b})", "ts_corr({o.a}, {s}, {d})"], slots)
+        self.assertEqual(filled[:2], ["add(a1, b1)", "add(a2, b2)"])
+        self.assertEqual(len(filled), 6)
+        self.assertEqual(
+            len(expand_templates(filled, [], windows=[20, 60], groups=[])), 10
+        )
+        with self.assertRaises(ValueError):
+            fill_slots(["rank({o.c})"], slots)
+
+    def test_idea_files_load_with_their_slots(self):
+        from pathlib import Path
+
+        from alpha_orchestrator.volume import fill_slots, load_templates
+
+        root = Path(__file__).resolve().parents[1] / "templates"
+        for path in sorted((root / "ideas").glob("*.json")):
+            self.assertTrue(fill_slots(*load_templates(path)), path.name)
+        self.assertEqual(load_templates(root / "two_field.json")[1], {})
 
 
 if __name__ == "__main__":

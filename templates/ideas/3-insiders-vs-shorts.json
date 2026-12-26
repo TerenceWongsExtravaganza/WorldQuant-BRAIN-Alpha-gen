@@ -1,0 +1,48 @@
+{
+  "templates": [
+    "group_rank(multiply(group_rank(ts_zscore({i}, {d}), {g}), group_rank({s}, {g})), {g})",
+    "group_rank(subtract(ts_rank({i}, {d}), ts_rank({s}, {d})), {g})",
+    "group_rank(reverse(ts_corr({i}, {s}, {d})), {g})",
+    "group_rank(multiply(rank(ts_mean({i}, {d})), rank(ts_mean({s}, {d}))), {g})",
+    "trade_when(greater(abs(ts_zscore({s}, 60)), 1), group_rank(ts_zscore({i}, {d}), {g}), -1)"
+  ],
+  "slots": {
+    "i": [
+      "buy_sell_ratio_all_20d_filled",
+      "buy_sell_ratio_all_250d_filled",
+      "buy_sell_ratio_all_60d_filled",
+      "buy_sell_ratio_top20_20d_filled_2",
+      "buy_sell_ratio_top20_250d_filled",
+      "buy_sell_ratio_top20_60d_filled",
+      "buy_sell_ratio_top5_20d_filled",
+      "buy_sell_ratio_top5_250d_filled",
+      "buy_sell_ratio_top5_60d_filled",
+      "buy_sell_tx_count_ratio_all_20d",
+      "buy_sell_tx_count_ratio_all_20d_filled",
+      "buy_sell_tx_count_ratio_all_250d",
+      "buy_sell_tx_count_ratio_all_250d_filled",
+      "buy_sell_tx_count_ratio_all_60d_filled",
+      "buy_sell_tx_count_ratio_top20_250d",
+      "buy_sell_tx_count_ratio_top20_250d_filled",
+      "buy_sell_tx_count_ratio_top20_60d",
+      "buy_sell_tx_count_ratio_top5_250d",
+      "buy_sell_tx_count_ratio_top5_250d_filled",
+      "buy_sell_tx_count_ratio_top5_60d_filled",
+      "buy_to_sell_ratio_all_20d",
+      "buy_to_sell_ratio_all_250d",
+      "buy_to_sell_ratio_all_60d",
+      "buy_to_sell_ratio_top20_60d",
+      "buy_to_sell_ratio_top5_250d",
+      "insider_buy_to_sell_transaction_ratio_lookback_60",
+      "top20_buy_to_sell_txn_ratio_lookback_20_filled",
+      "top20_buy_to_sell_txn_ratio_lookback_60_filled",
+      "top20_buy_to_sell_volume_ratio_lookback_250",
+      "top5_buy_to_sell_txn_ratio_lookback_20_filled"
+    ],
+    "s": [
+      "short_interest_surprise_ratio",
+      "prior_short_interest_surprise_ratio",
+      "divide(short_interest_surprise_value, short_interest_predicted_value)"
+    ]
+  }
+}

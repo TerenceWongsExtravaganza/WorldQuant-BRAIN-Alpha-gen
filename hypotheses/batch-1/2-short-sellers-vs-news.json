@@ -1,0 +1,70 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Short sellers who disagree with the news are right",
+    "economic_rationale": "Short sellers are on average better informed than readers of news wires. When a company's news tone improves but short selling takes a growing share of its trading, the shorts probably see something the news misses, and the stock should lag. When tone worsens but shorting fades, the bad news is probably already in the price, and the stock should recover. The signal is the disagreement, not either input alone.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "liquidity_flows",
+      "news_sentiment"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "news_event"
+    ],
+    "data_concepts": [
+      "short sale volume",
+      "news sentiment",
+      "trading volume"
+    ],
+    "horizon_days": 20,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "The combined signal is no better than the short-selling share alone",
+      "Sharpe below 0.5 for the disagreement measure",
+      "The effect exists only in the smallest stocks, shown by a failed sub-universe check"
+    ],
+    "novelty_statement": "Earlier runs found a strong but crowded signal inside one news dataset. This pairs a different news source with short-sale volume, so its returns should overlap less with existing news alphas."
+  },
+  "settings": {
+    "neutralization": "SUBINDUSTRY",
+    "decay": 5,
+    "rationale": "Subindustry neutral because shorting is heavy in whole groups such as biotech; decay because daily short volume is noisy.",
+    "evidence_summary": "No results exist yet for this hypothesis, so these are starting values chosen from the mechanism.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Short share only",
+      "expression": "group_rank(reverse(ts_zscore(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60)), subindustry)",
+      "rationale": "The baseline the combination has to beat: an unusual fall in the short-selling share of volume."
+    },
+    {
+      "name": "Disagreement",
+      "expression": "group_rank(reverse(add(ts_zscore(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60), ts_zscore(ts_decay_linear(subtract(average_positive_sentiment_score_1, average_negative_sentiment_score_1), 20), 60))), subindustry)",
+      "rationale": "The core test: low when shorting and news tone both rise, high when both fall."
+    },
+    {
+      "name": "Shorting and tone rise together",
+      "expression": "group_rank(reverse(ts_corr(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), ts_decay_linear(subtract(average_positive_sentiment_score_1, average_negative_sentiment_score_1), 20), 60)), subindustry)",
+      "rationale": "Measures how often shorts sell into good news over three months, instead of on one day."
+    },
+    {
+      "name": "Shorting not explained by tone",
+      "expression": "group_rank(reverse(ts_regression(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), ts_decay_linear(subtract(average_positive_sentiment_score_1, average_negative_sentiment_score_1), 20), 120)), subindustry)",
+      "rationale": "Takes the part of short selling that news tone does not explain, which should be the informed part."
+    },
+    {
+      "name": "Trade only on unusual tone",
+      "expression": "trade_when(greater(abs(ts_zscore(ts_decay_linear(subtract(average_positive_sentiment_score_1, average_negative_sentiment_score_1), 20), 60)), 1), group_rank(reverse(ts_zscore(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60)), subindustry), -1)",
+      "rationale": "Updates positions only when news is unusual, where disagreement should matter most. This also cuts turnover."
+    },
+    {
+      "name": "Slow version",
+      "expression": "group_rank(reverse(ts_delta(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 20), 60)), subindustry)",
+      "rationale": "Tests whether a gradual build-up of shorting over a quarter works better than short bursts."
+    }
+  ]
+}

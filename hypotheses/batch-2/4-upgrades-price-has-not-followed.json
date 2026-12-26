@@ -1,0 +1,68 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Analyst upgrades matter most when the share price has not already moved",
+    "economic_rationale": "Analysts often raise targets after a rally, and that part tells investors nothing new. Upgrades that recent returns do not explain are more likely to reflect new analysis, and the price should follow over the next weeks.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "estimates"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "analyst_revision"
+    ],
+    "data_concepts": [
+      "analyst estimate revisions",
+      "price targets"
+    ],
+    "horizon_days": 30,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "Removing recent returns does not improve on upgrades alone",
+      "Recent returns alone explain the result",
+      "Sharpe below 0.5 in the core test"
+    ],
+    "novelty_statement": "Following upgrades is common. Removing the part explained by the stock's own recent return is less so, and the revision counts here have at most two users."
+  },
+  "settings": {
+    "neutralization": "SUBINDUSTRY",
+    "decay": 4,
+    "rationale": "Subindustry neutral because analysts often revise a whole group at once.",
+    "evidence_summary": "No results of ours for these fields. On the forum one consultant got many alphas from this shape and another found no clear US signal.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Unexplained upgrades",
+      "expression": "group_zscore(ts_regression(ts_mean(subtract(num_upward_biasfree_price_target_revisions, num_downward_biasfree_price_target_revisions), 20), ts_mean(five_day_total_return_dlr1, 20), 120), subindustry)",
+      "rationale": "The core test: what is left after removing the stock's own recent return."
+    },
+    {
+      "name": "Upgrades only",
+      "expression": "group_zscore(ts_mean(subtract(num_upward_biasfree_price_target_revisions, num_downward_biasfree_price_target_revisions), 20), subindustry)",
+      "rationale": "Control: ordinary upgrades minus downgrades."
+    },
+    {
+      "name": "Recent return only",
+      "expression": "group_zscore(ts_mean(five_day_total_return_dlr1, 20), subindustry)",
+      "rationale": "Control: plain price momentum."
+    },
+    {
+      "name": "Unexplained by a longer return",
+      "expression": "group_zscore(ts_regression(ts_mean(subtract(num_upward_biasfree_price_target_revisions, num_downward_biasfree_price_target_revisions), 20), ts_mean(five_day_total_return_dlr1, 120), 120), subindustry)",
+      "rationale": "Removes six months of price movement instead of one."
+    },
+    {
+      "name": "Earnings forecasts",
+      "expression": "group_zscore(ts_regression(mean_estimate_change_pct_f12m_earnings_30d, ts_mean(five_day_total_return_dlr1, 20), 120), subindustry)",
+      "rationale": "A close relative: changes in earnings forecasts instead of price targets."
+    },
+    {
+      "name": "Upgraded but lagging",
+      "expression": "group_rank(subtract(group_rank(ts_mean(subtract(num_upward_biasfree_price_target_revisions, num_downward_biasfree_price_target_revisions), 20), subindustry), group_rank(ts_mean(five_day_total_return_dlr1, 20), subindustry)), subindustry)",
+      "rationale": "A direct version: upgraded more than peers while the price rose less."
+    }
+  ]
+}

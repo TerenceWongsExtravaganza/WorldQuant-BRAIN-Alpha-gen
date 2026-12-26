@@ -165,6 +165,11 @@ def readiness(checks: list[Check]) -> list[tuple[str, bool]]:
         # stored credential only matters for unattended runs.
         ("Plan with live catalog (research/discover)", plan),
         ("Simulate on BRAIN (--simulate, campaign)", plan),
+        (
+            "Simulate rounds written outside the program "
+            "(campaign --planner handoff)",
+            by_name["Operator catalog"] and by_name["Field cache"],
+        ),
         ("Cross-run memory and scorecards", by_name["Supabase"]),
     ]
 

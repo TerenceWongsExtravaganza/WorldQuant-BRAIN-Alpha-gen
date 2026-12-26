@@ -1,0 +1,67 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Insider buying matters when it is unusual for that company, judged across the whole market",
+    "economic_rationale": "Some companies have insiders who trade all the time, so a high count says little. When buying is unusual against the company's own last three months, insiders have probably changed their view, and investors take weeks to notice filings. Comparing only with subindustry peers throws away the case where a whole industry's insiders buy together.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "alternative_data"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "corporate_action"
+    ],
+    "data_concepts": [
+      "insider transactions"
+    ],
+    "horizon_days": 20,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "The plain level works as well as the own-history version",
+      "The subindustry version works as well as the market-wide version",
+      "Sharpe below 0.5 in the core test"
+    ],
+    "novelty_statement": "Batch 1 used a 250-day history ranked within subindustry and mixed in short interest. This tests insiders alone, over 60 days, across the market. A consultant reports success with this shape on the BRAIN forum; the insider ratio fields here have no recorded users."
+  },
+  "settings": {
+    "neutralization": "MARKET",
+    "decay": 4,
+    "rationale": "Market neutral because the idea is a market-wide comparison.",
+    "evidence_summary": "Batch 1's insider ideas reached Sharpe 1.23 at best, ranked within subindustry over 20 to 250 days.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Unusual buying, market-wide",
+      "expression": "group_zscore(ts_quantile(ts_mean(buy_sell_tx_count_ratio_all_20d_filled, 10), 60), market)",
+      "rationale": "The core test."
+    },
+    {
+      "name": "Level only",
+      "expression": "group_zscore(ts_mean(buy_sell_tx_count_ratio_all_20d_filled, 10), market)",
+      "rationale": "Control: how much buying, not how unusual it is."
+    },
+    {
+      "name": "Against subindustry peers",
+      "expression": "group_zscore(ts_quantile(ts_mean(buy_sell_tx_count_ratio_all_20d_filled, 10), 60), subindustry)",
+      "rationale": "Control: same signal compared only with close peers, as batch 1 did."
+    },
+    {
+      "name": "One-year history",
+      "expression": "group_zscore(ts_quantile(ts_mean(buy_sell_tx_count_ratio_all_20d_filled, 10), 250), market)",
+      "rationale": "Tests whether a longer memory helps or makes the signal stale."
+    },
+    {
+      "name": "Top five insiders",
+      "expression": "group_zscore(ts_quantile(ts_mean(top5_buy_to_sell_txn_ratio_lookback_20_filled, 10), 60), market)",
+      "rationale": "A close relative: the most active insiders only. A real effect should survive the swap."
+    },
+    {
+      "name": "Largest directional trades",
+      "expression": "group_zscore(ts_quantile(ts_mean(directional_indicator_2, 10), 60), market)",
+      "rationale": "The same idea from another insider dataset."
+    }
+  ]
+}

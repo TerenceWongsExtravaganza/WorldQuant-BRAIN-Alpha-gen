@@ -10,6 +10,7 @@ from typing import Optional
 
 from .models import (
     AlphaCandidate,
+    BrainConfig,
     CompiledCandidate,
     ExpressionNode,
     FieldRecord,
@@ -61,7 +62,25 @@ class FastExprCompiler:
     ) -> None:
         self.operator_map = {operator.name: operator for operator in operators}
         self.field_map = {field.id: field for field in fields}
+        # One dataset can be cached for several universes or regions.
+        self.scoped_fields = {
+            (field.id, field.instrument_type, field.region, field.universe, field.delay): field
+            for field in fields
+        }
         self.policy = policy or SimulationPolicy()
+
+    def _field(self, field_id: str, settings: BrainConfig) -> Optional[FieldRecord]:
+        """The record for these settings, else any record with that ID."""
+
+        scope = (
+            settings.instrument_type,
+            settings.region,
+            settings.universe,
+            settings.delay,
+        )
+        return self.scoped_fields.get(
+            (field_id, *scope), self.field_map.get(field_id)
+        )
 
     def repair_redundant_vector_reducers(
         self,
@@ -151,7 +170,7 @@ class FastExprCompiler:
             json.dumps(payload, sort_keys=True).encode("utf-8")
         ).hexdigest()
         field_records = [
-            self.field_map[field_id]
+            self._field(field_id, candidate.settings)
             for field_id in sorted(result.fields)
             if field_id in self.field_map
         ]
@@ -207,7 +226,7 @@ class FastExprCompiler:
                 raise ExpressionValidationError(f"unsafe field identifier: {field_id!r}")
             if field_id in BUILTIN_FIELDS:
                 return _NodeResult(field_id, "GROUP", 1, 1, {field_id}, set())
-            field = self.field_map.get(field_id)
+            field = self._field(field_id, candidate.settings)
             if field is None:
                 raise ExpressionValidationError(
                     f"field {field_id!r} is not present in the retrieved catalog"

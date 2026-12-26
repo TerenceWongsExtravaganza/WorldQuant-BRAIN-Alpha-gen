@@ -1,0 +1,72 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "The same blends with statistical neutralization",
+    "economic_rationale": "Baidu searches show when private investors crowd into a share, and that attention reverses. Quality and analyst views say which quiet shares deserve a higher price. Search data comes from outside the market, so fewer people trade on it.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "alternative_data",
+      "fundamentals"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "search interest",
+      "performance deviation",
+      "rating changes",
+      "skewness",
+      "target price"
+    ],
+    "horizon_days": 40,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "The slower search signal loses most of its Sharpe",
+      "Blends don't beat both parts",
+      "2023 stays flat"
+    ],
+    "novelty_statement": "Adds outside attention data to the blend that came closest, to lower crowding and turnover."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 0,
+    "rationale": "Matches china-3, where the search signal worked.",
+    "evidence_summary": "china-1: quality with few lottery gains 1.38, quality with rising forecasts 1.32, rating changes 1.02, lottery gains reversed 1.02, skewness reversed 0.90, target price room 0.84 (the only one positive in 2015). Quality alone 0.33. china-2: quality, ratings and target price less trading jump and skewness 2.00 (INDUSTRY), too crowded at 0.80. china-3 (STATISTICAL): falling search interest 2.07 but 27% turnover and weak robust-universe result; comment mood -1.97, negative every year.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Falling search interest, slower",
+      "expression": "group_rank(reverse(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 20), 250)), industry)",
+      "rationale": "A month against a year, to cut turnover."
+    },
+    {
+      "name": "Quality, ratings, falling search",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), group_rank(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 20), 250), industry)), industry)",
+      "rationale": "Search takes the place of the trading measures, which are crowded."
+    },
+    {
+      "name": "Quality, ratings, target price, falling search",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), group_rank(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 20), 250), industry)), industry)",
+      "rationale": "Adds target price room."
+    },
+    {
+      "name": "Quality, ratings, target price, falling search, low skewness",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 20), 250), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "The china-2 leader with search in place of trading jumps."
+    },
+    {
+      "name": "Quality, ratings, target price, no trading jump or skewness",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_davol20, 5), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "The china-2 leader itself under this neutralization."
+    },
+    {
+      "name": "Falling search and gloomy comments",
+      "expression": "group_rank(reverse(add(group_rank(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 20), 250), industry), group_rank(ts_mean(vec_avg(sentiment_numeric_label), 20), industry))), industry)",
+      "rationale": "Two measures of an excited crowd, reversed."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Heavy short selling that analysts have not reacted to yet predicts falls",
+    "economic_rationale": "Short sellers study companies closely, while analysts are slow to cut forecasts and reluctant to upset management. When short selling is heavy but few analysts have cut their numbers, the bad news is probably still coming. When analysts have already cut and shorts have left, it is mostly in the price.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "liquidity_flows",
+      "estimates"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "analyst_revision"
+    ],
+    "data_concepts": [
+      "short selling",
+      "analyst estimate revisions"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "Short selling alone does as well as the gap",
+      "Forecast cuts alone do as well as the gap",
+      "Sharpe below 0.5 in the core test"
+    ],
+    "novelty_statement": "Shorts and forecast cuts are usually used separately. This trades the gap between them. BRAIN's summary of a published paper says heavy short interest comes before bad surprises and forecast cuts."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 4,
+    "rationale": "Industry neutral because shorting is heavy in whole groups.",
+    "evidence_summary": "In our runs, unexpected short interest worked before 2021 and lost money afterwards, so recent years matter most here.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Shorts ahead of analysts",
+      "expression": "group_rank(subtract(group_rank(ts_mean(analyst_downward_revision_count_fq1_earnings_30d, 60), industry), group_rank(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60), industry)), industry)",
+      "rationale": "The core test: many cuts and little shorting scores high; heavy shorting and few cuts scores low."
+    },
+    {
+      "name": "Shorting alone",
+      "expression": "group_rank(reverse(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60)), industry)",
+      "rationale": "Control: the short selling half."
+    },
+    {
+      "name": "Forecast cuts alone",
+      "expression": "group_rank(ts_mean(analyst_downward_revision_count_fq1_earnings_30d, 60), industry)",
+      "rationale": "Control: the analyst half."
+    },
+    {
+      "name": "Shorting is rising",
+      "expression": "group_rank(subtract(group_rank(ts_mean(analyst_downward_revision_count_fq1_earnings_30d, 60), industry), group_rank(ts_delta(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 20), 60), industry)), industry)",
+      "rationale": "Uses the build-up of shorting instead of its level."
+    },
+    {
+      "name": "Rating downgrades",
+      "expression": "group_rank(subtract(group_rank(ts_mean(analyst_downgrade_count_90d, 60), industry), group_rank(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60), industry)), industry)",
+      "rationale": "A close relative: rating downgrades instead of forecast cuts."
+    },
+    {
+      "name": "Unexpected short interest",
+      "expression": "group_rank(subtract(group_rank(ts_mean(analyst_downward_revision_count_fq1_earnings_30d, 60), industry), group_rank(ts_mean(short_interest_surprise_ratio, 60), industry)), industry)",
+      "rationale": "A close relative: short interest above a model's prediction instead of daily short volume."
+    }
+  ]
+}
