@@ -20,6 +20,7 @@ import re
 import time
 from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime, timezone
+from functools import partial
 from itertools import product
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
@@ -818,8 +819,8 @@ class VolumeRunner:
         Two engines run side by side:
 
         - the simulation engine keeps every slot busy. The next wave is sent
-          as soon as the previous one finishes simulating, while its results
-          are still being read;
+          as soon as the previous ones leave a slot free, while their last
+          batches still run and their results are still being read;
         - the correlation engine (a background thread) checks self and
           production correlation for alphas that pass every other gate,
           one at a time, at BRAIN's pace. It never holds up simulation.
@@ -872,20 +873,24 @@ class VolumeRunner:
                 wave.append((compiled, variant, text, None, 0))
             return wave
 
-        # future -> (wave, finished-simulating event, budget reserved for it)
-        in_flight: dict[Any, tuple[list, Any, int]] = {}
+        # future -> (wave, alphas still simulating, budget reserved for it)
+        in_flight: dict[Any, tuple[list, list[int], int]] = {}
         reserved = 0
-        pool = ThreadPoolExecutor(max_workers=2)
+        pool = ThreadPoolExecutor(max_workers=4)
+        # Waves overlap, so they share one limit on BRAIN's slots. Retries
+        # wait for a slot too instead of being refused.
+        previous_gate = getattr(self.session, "_simulation_gate", None)
+        self._set_simulation_gate(threading.BoundedSemaphore(slots))
         try:
             while True:
-                # Launch a wave when nothing is simulating right now.
-                simulating = any(not event.is_set() for _, event, _ in in_flight.values())
+                # Launch a wave when the ones out no longer fill every slot.
+                busy = sum(math.ceil(left[0] / batch) for _, left, _ in in_flight.values())
                 if not stopping and (self.output_dir / "STOP").exists():
                     # Finish what is in flight, send nothing new.
                     self.log("STOP file found: finishing the waves in flight")
                     stats["stopped"] = "STOP file"
                     stopping = True
-                if not stopping and not simulating:
+                if not stopping and busy < slots and len(in_flight) < 4:
                     room = int(min(wave_size, limit - used - reserved))
                     wave = next_wave(room) if room > 0 else []
                     if wave:
@@ -897,24 +902,24 @@ class VolumeRunner:
                                 max(2, len(wave) // 10),
                             )
                         )
-                        finished_simulating = threading.Event()
+                        remaining = [len(wave)]
                         future = pool.submit(
                             self._simulate,
                             [item[0] for item in wave],
                             max_retries=retries,
-                            on_simulated=finished_simulating.set,
+                            on_progress=partial(remaining.__setitem__, 0),
                         )
                         reserve = len(wave) + max(retries, 0)
-                        in_flight[future] = (wave, finished_simulating, reserve)
+                        in_flight[future] = (wave, remaining, reserve)
                         reserved += reserve
                         continue
                 if not in_flight:
                     break
-                # Wait for a wave to finish, or for the running one to finish
-                # simulating so the next can start while it is being read.
+                # Wait for a wave to finish, or for a slot to come free so the
+                # next wave can start.
                 finished, _ = wait(list(in_flight), timeout=0.2, return_when=FIRST_COMPLETED)
                 for future in finished:
-                    wave, _event, reserve = in_flight.pop(future)
+                    wave, _left, reserve = in_flight.pop(future)
                     reserved -= reserve
                     outcomes, attempts = future.result()
                     used += attempts
@@ -926,10 +931,11 @@ class VolumeRunner:
                         f"{stats['awaiting_correlation']} sent to correlation, "
                         f"{worker.passed if worker else 0} passing, {elapsed:.1f} min"
                     )
-                if (exhausted and not followups) or used >= limit:
+                if (exhausted and not followups and not in_flight) or used >= limit:
                     stopping = True
         finally:
             pool.shutdown(wait=True)
+            self._set_simulation_gate(previous_gate)
             if worker is not None:
                 worker.finish(timeout=self.settings.correlation_drain_seconds)
         if worker is not None:
@@ -937,6 +943,12 @@ class VolumeRunner:
         summary = self.summary(used=used, compile_errors=compile_errors, stats=stats)
         self.summary_path.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
         return summary
+
+    def _set_simulation_gate(self, gate: Any) -> None:
+        try:
+            self.session._simulation_gate = gate
+        except AttributeError:  # a stand-in session without attributes
+            pass
 
     def _record_wave(
         self,
@@ -1015,7 +1027,7 @@ class VolumeRunner:
         candidates: list[AlphaCandidate],
         *,
         max_retries: int | None = None,
-        on_simulated: Callable[[], None] | None = None,
+        on_progress: Callable[[int], None] | None = None,
     ) -> tuple[list[SimulationOutcome], float]:
         count = len(candidates)
         policy = SimulationPolicy.model_construct(
@@ -1034,10 +1046,10 @@ class VolumeRunner:
             thresholds=self.thresholds,
         )
         def progress(phase: str, completed: int, total: int) -> None:
-            # Slots are free once BRAIN has finished simulating the wave;
-            # reading the results can overlap with the next wave.
-            if phase == "statistics" and on_simulated is not None:
-                on_simulated()
+            # Report how many alphas are still simulating: a finished batch
+            # frees its slot, and reading results doesn't need one.
+            if on_progress is not None:
+                on_progress(total - completed if phase == "simulation" else 0)
 
         try:
             outcomes = executor.simulate(
@@ -1051,8 +1063,8 @@ class VolumeRunner:
             logger.warning("wave failed: %s", exc)
             return [], float(executor.attempts or count)
         finally:
-            if on_simulated is not None:
-                on_simulated()
+            if on_progress is not None:
+                on_progress(0)
         return outcomes, float(executor.attempts or count)
 
     def _passes(self, outcome: SimulationOutcome) -> bool:

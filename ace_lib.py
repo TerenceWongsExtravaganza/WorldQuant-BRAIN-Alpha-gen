@@ -1,3 +1,4 @@
+import contextlib
 
 import getpass
 import json
@@ -648,6 +649,15 @@ def check_session_and_relogin(s: SingleSession) -> SingleSession:
     return s
 
 
+def _simulation_slot(s: SingleSession):
+    """The shared limit on running simulations, when the caller set one.
+
+    Overlapping calls each start their own threads, so without a shared limit
+    they could exceed BRAIN's slots and have simulations refused.
+    """
+    return getattr(s, "_simulation_gate", None) or contextlib.nullcontext()
+
+
 def start_simulation(s: SingleSession, simulate_data: Union[list[dict], dict]) -> requests.Response:
     """
     Start a simulation with the provided simulation data.
@@ -1116,11 +1126,12 @@ def simulate_multi_alpha(
         requests.exceptions.RequestException: If there's an error in the API requests.
     """
 
-    s = check_session_and_relogin(s)
     if len(simulate_data_list) == 1:
         return [simulate_single_alpha(s, simulate_data_list[0])]
-    simulate_response = start_simulation(s, simulate_data_list)
-    simulation_result = multisimulation_progress(s, simulate_response)
+    with _simulation_slot(s):
+        s = check_session_and_relogin(s)
+        simulate_response = start_simulation(s, simulate_data_list)
+        simulation_result = multisimulation_progress(s, simulate_response)
 
     if not simulation_result["completed"]:
         return [{"alpha_id": None, "simulate_data": x} for x in simulate_data_list]
@@ -1285,9 +1296,10 @@ def simulate_single_alpha(
         requests.exceptions.RequestException: If there's an error in the API requests.
     """
 
-    s = check_session_and_relogin(s)
-    simulate_response = start_simulation(s, simulate_data)
-    simulation_result = simulation_progress(s, simulate_response)
+    with _simulation_slot(s):
+        s = check_session_and_relogin(s)
+        simulate_response = start_simulation(s, simulate_data)
+        simulation_result = simulation_progress(s, simulate_response)
 
     if not simulation_result["completed"]:
         return {"alpha_id": None, "simulate_data": simulate_data}

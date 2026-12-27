@@ -432,6 +432,71 @@ class VolumeRunnerTests(unittest.TestCase):
         self.assertEqual(summary["simulations_used"], 40)
         self.assertEqual(active["max"], 2)
 
+    def test_next_wave_starts_when_one_slot_comes_free(self):
+        import threading
+
+        fake, calls = _fake_ace(lambda expression: 0.2)
+        inner = fake.simulate_alpha_list_multi
+        second_started = threading.Event()
+        waves = []
+        overlapped = []
+
+        def multi(session, payloads, **kwargs):
+            waves.append(len(payloads))
+            if len(waves) == 1:
+                # One batch of this wave is still simulating, one slot is free.
+                kwargs["progress_callback"]("simulation", len(payloads) - 1, len(payloads))
+                overlapped.append(second_started.wait(10))
+            else:
+                second_started.set()
+            return inner(session, payloads)
+
+        fake.simulate_alpha_list_multi = multi
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            runner = self._runner(tmp, 40, ["rank(ts_mean({x}, {d}))", "rank({x})"])
+            runner.base_policy = SimulationPolicy(max_concurrent_simulations=2)
+            runner.settings.batches_per_wave = 1
+            summary = runner.run()
+        self.assertEqual(waves[0], 20)
+        self.assertEqual(overlapped, [True])
+        self.assertEqual(summary["simulations_used"], 40)
+
+    def test_overlapping_calls_share_the_slot_limit(self):
+        import threading
+        import time as clock
+
+        import ace_lib
+
+        lock = threading.Lock()
+        active = {"now": 0, "max": 0}
+
+        def progress(session, response):
+            with lock:
+                active["now"] += 1
+                active["max"] = max(active["max"], active["now"])
+            clock.sleep(0.05)
+            with lock:
+                active["now"] -= 1
+            return {"completed": False, "result": {}}
+
+        session = types.SimpleNamespace(_simulation_gate=threading.BoundedSemaphore(2))
+        with patch.object(
+            ace_lib, "check_session_and_relogin", lambda s: s
+        ), patch.object(ace_lib, "start_simulation", lambda s, data: None), patch.object(
+            ace_lib, "multisimulation_progress", progress
+        ), patch.object(ace_lib, "simulation_progress", progress):
+            threads = [
+                threading.Thread(target=ace_lib.simulate_multi_alpha, args=(session, [{}] * n))
+                for n in (1, 2, 2, 1, 2, 1)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(active["max"], 2)
+
     def test_artefacts_are_rejected_before_correlation(self):
         fake, calls = _fake_ace(lambda expression: 1.0)
         # Flat for years, then a few huge days.
