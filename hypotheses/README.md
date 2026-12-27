@@ -42,13 +42,35 @@ lifted them to 2.99-4.28, with production correlation still to be checked.
 `china-5/` tests robustness and different parts, 12 tests: three passed every
 check BRAIN stores (3.28-3.84). `china-6/` swaps the parts of the best one:
 9 of 12 passed too, but three candidates have production correlation 0.73-0.78.
-`china-7/` tries closer peers and slower trading to get under 0.70,
-12 tests, not simulated yet.
+`china-7/` tried closer peers and slower trading: slower trading kept most of
+the Sharpe, closer peers mostly failed the returns limit.
 `templates/china/single_field_screen.json` ranks one field at a time across
 whole datasets, to find building blocks rather than finished alphas.
 `templates/china/own_history_screen.json` ranks how unusual each field is against
 its own past year, the form in which fading portfolio activity was found.
 Parts are chosen on 2014-2020 and confirmed on 2021-2023 in both screens.
+
+## China results, 27 December 2026
+
+Ten China alphas are accepted in the China Alpha Competition, the minimum:
+Grza2EkO, rKGvgnQJ, VkzJjxNM, wpGMoPz2, d5zLRG9j, QPzXd6Lg, 1YKEdKLQ, 0mgv1GAq,
+mL79gvlp and gJGp3XrO. Their equal-weight combination has a backtest Sharpe of
+4.22, or 3.21 after an assumed 0.05% trading cost.
+
+- Production correlation, not Sharpe, decides most cases. Read it before
+  stress-testing anything.
+- The trading measures decide how a blend behaves. Swapping one company measure
+  for another gives near-copies.
+- The most useful form is a measure against its own past year,
+  `ts_zscore(ts_mean(x, 20), 250)`, ranked within industry, where low is good.
+- `templates/china/fragility_*.json` hold the stress tests: narrower peers,
+  longer windows, and each part removed in turn.
+- `two_company_one_trading.json` and `one_company_two_trading.json` (2,496 blends
+  planned) gave nothing worth adding.
+- Run template files with `volume --no-correlation-checks`, and keep the
+  program's own variants off, or they use up the simulation budget.
+- An eleventh alpha must raise the after-cost combination by at least 0.10, both
+  over all years and over 2021-2023.
 
 ## Submission bar
 
