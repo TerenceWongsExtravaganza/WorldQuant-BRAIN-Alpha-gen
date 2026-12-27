@@ -497,6 +497,25 @@ class VolumeRunnerTests(unittest.TestCase):
                 thread.join()
         self.assertEqual(active["max"], 2)
 
+    def test_a_busy_slot_is_retried(self):
+        import ace_lib
+
+        busy = types.SimpleNamespace(
+            status_code=429, text='{"detail": "CONCURRENT_SIMULATION_LIMIT_EXCEEDED"}'
+        )
+        sent = types.SimpleNamespace(status_code=201, text="")
+        other = types.SimpleNamespace(status_code=400, text="bad expression")
+        with patch.object(ace_lib.time, "sleep") as sleep:
+            for answers, expected, waits in (
+                ([busy, busy, sent], sent, 2),
+                ([other], other, 0),
+            ):
+                sleep.reset_mock()
+                queue = iter(answers)
+                session = types.SimpleNamespace(post=lambda url, json: next(queue))
+                self.assertIs(ace_lib.start_simulation(session, {}), expected)
+                self.assertEqual(sleep.call_count, waits)
+
     def test_artefacts_are_rejected_before_correlation(self):
         fake, calls = _fake_ace(lambda expression: 1.0)
         # Flat for years, then a few huge days.

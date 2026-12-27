@@ -649,6 +649,11 @@ def check_session_and_relogin(s: SingleSession) -> SingleSession:
     return s
 
 
+# How often, and how far apart, to ask again when BRAIN reports every slot busy.
+SLOT_BUSY_RETRIES = 10
+SLOT_BUSY_WAIT_SECONDS = 15
+
+
 def _simulation_slot(s: SingleSession):
     """The shared limit on running simulations, when the caller set one.
 
@@ -673,6 +678,16 @@ def start_simulation(s: SingleSession, simulate_data: Union[list[dict], dict]) -
         requests.exceptions.RequestException: If there's an error in the API request.
     """
     simulate_response = s.post(brain_api_url + "/simulations", json=simulate_data)
+    # BRAIN can take a moment to release a slot after a batch ends or breaks,
+    # so wait for it rather than losing the simulation.
+    for _ in range(SLOT_BUSY_RETRIES):
+        if (
+            simulate_response.status_code // 100 == 2
+            or "CONCURRENT_SIMULATION_LIMIT" not in simulate_response.text
+        ):
+            break
+        time.sleep(SLOT_BUSY_WAIT_SECONDS)
+        simulate_response = s.post(brain_api_url + "/simulations", json=simulate_data)
     return simulate_response
 
 
