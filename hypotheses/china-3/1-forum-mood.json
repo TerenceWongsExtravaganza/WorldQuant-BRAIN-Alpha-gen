@@ -1,0 +1,68 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "China shares that forum users are hopeful about keep outperforming their industry",
+    "economic_rationale": "Private investors do most of the trading in China and discuss shares on public forums before acting on them. Limits on short selling mean optimism is acted on faster than pessimism, so the mood of posts leads prices for weeks.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "news_sentiment"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "stock forum posts",
+      "sentiment"
+    ],
+    "horizon_days": 20,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "Mood alone is below Sharpe 1.0",
+      "Comments and posts disagree in sign",
+      "The last two years are flat, as the source post warned"
+    ],
+    "novelty_statement": "Follows a consultant's report on the same dataset with our own plain versions first, so the reported result can be checked."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 0,
+    "rationale": "BRAIN's own China tips say to start with statistical neutralization.",
+    "evidence_summary": "Two consultant posts report strong China results from stock-forum mood, one at Sharpe 2.3 before other changes. Self-reported, not checked by us.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Mood of posts",
+      "expression": "group_rank(ts_mean(vec_avg(sentiment_numeric_label_2), 20), industry)",
+      "rationale": "The core test."
+    },
+    {
+      "name": "Net number of hopeful posts",
+      "expression": "group_rank(ts_mean(vec_sum(sentiment_numeric_label_2), 20), industry)",
+      "rationale": "Counts posts instead of averaging, so popular shares weigh more."
+    },
+    {
+      "name": "Mood of comments",
+      "expression": "group_rank(ts_mean(vec_avg(sentiment_numeric_label), 20), industry)",
+      "rationale": "A second source of the same idea."
+    },
+    {
+      "name": "Hopeful minus fearful probability",
+      "expression": "group_rank(ts_mean(subtract(vec_avg(bullish_sentiment_probability_2), vec_avg(bearish_sentiment_probability_2)), 20), industry)",
+      "rationale": "Uses the model's confidence instead of a yes or no label."
+    },
+    {
+      "name": "Mood of posts, by company size",
+      "expression": "group_neutralize(group_rank(ts_mean(vec_avg(sentiment_numeric_label_2), 20), industry), bucket(rank(mdl175_trevenuettm), range=\"0,1,0.05\"))",
+      "rationale": "Compares companies of similar sales, so size is not the bet."
+    },
+    {
+      "name": "Mood of posts and comments, by size",
+      "expression": "group_neutralize(add(group_rank(ts_mean(vec_avg(sentiment_numeric_label_2), 20), industry), group_rank(ts_mean(vec_avg(sentiment_numeric_label), 20), industry)), bucket(rank(mdl175_trevenuettm), range=\"0,1,0.05\"))",
+      "rationale": "Averages two noisy readings."
+    }
+  ]
+}

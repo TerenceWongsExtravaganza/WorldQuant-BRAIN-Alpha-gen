@@ -432,6 +432,90 @@ class VolumeRunnerTests(unittest.TestCase):
         self.assertEqual(summary["simulations_used"], 40)
         self.assertEqual(active["max"], 2)
 
+    def test_next_wave_starts_when_one_slot_comes_free(self):
+        import threading
+
+        fake, calls = _fake_ace(lambda expression: 0.2)
+        inner = fake.simulate_alpha_list_multi
+        second_started = threading.Event()
+        waves = []
+        overlapped = []
+
+        def multi(session, payloads, **kwargs):
+            waves.append(len(payloads))
+            if len(waves) == 1:
+                # One batch of this wave is still simulating, one slot is free.
+                kwargs["progress_callback"]("simulation", len(payloads) - 1, len(payloads))
+                overlapped.append(second_started.wait(10))
+            else:
+                second_started.set()
+            return inner(session, payloads)
+
+        fake.simulate_alpha_list_multi = multi
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            runner = self._runner(tmp, 40, ["rank(ts_mean({x}, {d}))", "rank({x})"])
+            runner.base_policy = SimulationPolicy(max_concurrent_simulations=2)
+            runner.settings.batches_per_wave = 1
+            summary = runner.run()
+        self.assertEqual(waves[0], 20)
+        self.assertEqual(overlapped, [True])
+        self.assertEqual(summary["simulations_used"], 40)
+
+    def test_overlapping_calls_share_the_slot_limit(self):
+        import threading
+        import time as clock
+
+        import ace_lib
+
+        lock = threading.Lock()
+        active = {"now": 0, "max": 0}
+
+        def progress(session, response):
+            with lock:
+                active["now"] += 1
+                active["max"] = max(active["max"], active["now"])
+            clock.sleep(0.05)
+            with lock:
+                active["now"] -= 1
+            return {"completed": False, "result": {}}
+
+        session = types.SimpleNamespace(_simulation_gate=threading.BoundedSemaphore(2))
+        with patch.object(
+            ace_lib, "check_session_and_relogin", lambda s: s
+        ), patch.object(ace_lib, "start_simulation", lambda s, data: None), patch.object(
+            ace_lib, "multisimulation_progress", progress
+        ), patch.object(ace_lib, "simulation_progress", progress):
+            threads = [
+                threading.Thread(target=ace_lib.simulate_multi_alpha, args=(session, [{}] * n))
+                for n in (1, 2, 2, 1, 2, 1)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(active["max"], 2)
+
+    def test_a_busy_slot_is_retried(self):
+        import ace_lib
+
+        busy = types.SimpleNamespace(
+            status_code=429, text='{"detail": "CONCURRENT_SIMULATION_LIMIT_EXCEEDED"}'
+        )
+        sent = types.SimpleNamespace(status_code=201, text="")
+        other = types.SimpleNamespace(status_code=400, text="bad expression")
+        with patch.object(ace_lib.time, "sleep") as sleep:
+            for answers, expected, waits in (
+                ([busy, busy, sent], sent, 2),
+                ([other], other, 0),
+            ):
+                sleep.reset_mock()
+                queue = iter(answers)
+                session = types.SimpleNamespace(post=lambda url, json: next(queue))
+                self.assertIs(ace_lib.start_simulation(session, {}), expected)
+                self.assertEqual(sleep.call_count, waits)
+
     def test_artefacts_are_rejected_before_correlation(self):
         fake, calls = _fake_ace(lambda expression: 1.0)
         # Flat for years, then a few huge days.
@@ -494,6 +578,21 @@ class VolumeRunnerTests(unittest.TestCase):
             summary = self._runner(tmp, 40, ["rank({x})"]).run()
         self.assertEqual(calls["multi"], 0)
         self.assertEqual(summary["this_run"]["stopped"], "STOP file")
+
+    def test_correlation_checks_can_wait_for_a_later_recheck(self):
+        fake, calls = _fake_ace(lambda expression: 1.6)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            sys.modules, {"ace_lib": fake}
+        ):
+            runner = self._runner(tmp, 10, ["rank({x})"])
+            summary = runner.run(correlation_worker=False)
+            self.assertEqual(calls["corr"], 0)
+            self.assertEqual(calls["multi"], 10)
+            self.assertGreater(summary["this_run"]["awaiting_correlation"], 0)
+            self.assertFalse(runner.passing_path.exists())
+            runner.recheck_pending_correlations()
+            self.assertGreater(calls["corr"], 0)
+            self.assertTrue(runner.passing_path.read_text())
 
     def test_missing_pnl_never_passes(self):
         fake, calls = _fake_ace(lambda expression: 1.0)
@@ -579,6 +678,31 @@ class VolumeRunnerTests(unittest.TestCase):
             summary = self._runner(tmp, 100, ["rank(ts_mean({x}, {d}))"]).run()
             self.assertIn("stopped", summary["this_run"])
             self.assertFalse((Path(tmp) / "results.jsonl").exists())
+
+
+class NamedSlotTests(unittest.TestCase):
+    def test_grouped_options_stay_together(self):
+        from alpha_orchestrator.volume import expand_templates, fill_slots
+
+        slots = {"o": [{"a": "a1", "b": "b1"}, {"a": "a2", "b": "b2"}], "s": ["p", "q"]}
+        filled = fill_slots(["add({o.a}, {o.b})", "ts_corr({o.a}, {s}, {d})"], slots)
+        self.assertEqual(filled[:2], ["add(a1, b1)", "add(a2, b2)"])
+        self.assertEqual(len(filled), 6)
+        self.assertEqual(
+            len(expand_templates(filled, [], windows=[20, 60], groups=[])), 10
+        )
+        with self.assertRaises(ValueError):
+            fill_slots(["rank({o.c})"], slots)
+
+    def test_idea_files_load_with_their_slots(self):
+        from pathlib import Path
+
+        from alpha_orchestrator.volume import fill_slots, load_templates
+
+        root = Path(__file__).resolve().parents[1] / "templates"
+        for path in sorted((root / "ideas").glob("*.json")):
+            self.assertTrue(fill_slots(*load_templates(path)), path.name)
+        self.assertEqual(load_templates(root / "two_field.json")[1], {})
 
 
 if __name__ == "__main__":

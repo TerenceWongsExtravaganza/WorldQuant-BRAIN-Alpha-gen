@@ -1,0 +1,71 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "China stocks that private investors trade heavily and chase go on to underperform",
+    "economic_rationale": "Private investors do most of the trading in China and prefer active, volatile, lottery-like shares. Short selling is limited, so their demand pushes those shares above fair value until interest fades.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "technical",
+      "liquidity_flows"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "turnover rate",
+      "gain variance",
+      "idiosyncratic volatility",
+      "skewness"
+    ],
+    "horizon_days": 20,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "No measure alone reaches Sharpe 1.0",
+      "The effect is gone in the sub-universe check",
+      "The later years are flat"
+    ],
+    "novelty_statement": "Uses trading activity and lottery-like behaviour in place of plain price reversal, which BRAIN discourages."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 0,
+    "rationale": "Default China settings, so results compare with the reversal test.",
+    "evidence_summary": "No earlier China alpha of ours passed. Plain 5-day reversal 1.67, 20-day 1.29.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Heavy trading over a year",
+      "expression": "group_rank(reverse(ts_mean(mdl175_stoa, 20)), industry)",
+      "rationale": "Low turnover over 12 months, a slow measure."
+    },
+    {
+      "name": "Recent jump in trading",
+      "expression": "group_rank(reverse(ts_mean(mdl175_davol20, 5)), industry)",
+      "rationale": "Turnover now against the stock's own past half year."
+    },
+    {
+      "name": "Lottery-like gains",
+      "expression": "group_rank(reverse(ts_mean(mdl175_gainvariance60, 20)), industry)",
+      "rationale": "Large recent jumps up attract gamblers."
+    },
+    {
+      "name": "Unexplained volatility",
+      "expression": "group_rank(reverse(ts_mean(mdl175_hsigmacne5, 20)), industry)",
+      "rationale": "Volatility the market and style factors don't explain."
+    },
+    {
+      "name": "Skewed returns",
+      "expression": "group_rank(reverse(ts_mean(mdl175_skewness, 20)), industry)",
+      "rationale": "A second lottery measure that ignores volatility."
+    },
+    {
+      "name": "Jump in trading and lottery gains",
+      "expression": "group_rank(reverse(add(group_rank(ts_mean(mdl175_davol20, 5), industry), group_rank(ts_mean(mdl175_gainvariance60, 20), industry))), industry)",
+      "rationale": "The core test, combining both signs of retail chasing."
+    }
+  ]
+}

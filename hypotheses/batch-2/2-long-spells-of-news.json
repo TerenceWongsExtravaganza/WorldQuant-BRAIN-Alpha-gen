@@ -1,0 +1,67 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "A long spell of good or bad news predicts better than one day of news",
+    "economic_rationale": "One day's headline is priced quickly. A steady run of good or bad headlines over months changes what investors believe only gradually, because each item looks small on its own. Stocks with a long good spell should keep doing better than those with a long bad one.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "news_sentiment"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "news_event"
+    ],
+    "data_concepts": [
+      "news sentiment"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "The five-day version works as well as the long one",
+      "The result disappears when stocks are compared within size groups",
+      "Sharpe below 0.5 in the core test"
+    ],
+    "novelty_statement": "Our earlier news alphas used correlations of article word counts and are at the production correlation limit. This uses headline tone, a different dataset, over a much longer window."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 4,
+    "rationale": "Industry neutral so that a sector-wide news story does not dominate.",
+    "evidence_summary": "No results of ours for these fields. A consultant reports that short windows were weak and long ones worked.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Four-month tone",
+      "expression": "group_rank(ts_mean(headline_sentiment_vader_score, 120), industry)",
+      "rationale": "The core test."
+    },
+    {
+      "name": "Five-day tone",
+      "expression": "group_rank(ts_mean(headline_sentiment_vader_score, 5), industry)",
+      "rationale": "Control: short-lived news."
+    },
+    {
+      "name": "Within size groups",
+      "expression": "group_rank(ts_mean(headline_sentiment_vader_score, 120), bucket(rank(company_total_market_value_3), range=\"0.1,1,0.1\"))",
+      "rationale": "Large companies get more and better-written news, so compare like with like."
+    },
+    {
+      "name": "Tone improving",
+      "expression": "group_rank(subtract(ts_mean(headline_sentiment_vader_score, 60), ts_mean(headline_sentiment_vader_score, 250)), industry)",
+      "rationale": "Tests change in tone instead of its level."
+    },
+    {
+      "name": "Steady tone",
+      "expression": "group_rank(divide(ts_mean(headline_sentiment_vader_score, 120), ts_std_dev(headline_sentiment_vader_score, 120)), industry)",
+      "rationale": "Rewards a steady spell over a few extreme headlines."
+    },
+    {
+      "name": "Dow Jones stories",
+      "expression": "group_rank(ts_mean(subtract(average_positive_sentiment_score_1, average_negative_sentiment_score_1), 120), industry)",
+      "rationale": "A close relative from another news source. A real effect should survive the swap."
+    }
+  ]
+}

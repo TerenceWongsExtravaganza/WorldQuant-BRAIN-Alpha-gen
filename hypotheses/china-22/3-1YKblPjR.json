@@ -1,0 +1,74 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "The quality, earnings momentum, fading activity and few lottery gains blend doesn't depend on exact choices",
+    "economic_rationale": "Private investors in China chase shares that have just become active and neglect cheap companies whose profits are improving. Value says the price is low, profit against its own history says the company is not failing, and quiet trading says the crowd has not noticed.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "valuation",
+      "fundamentals"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "performance deviation",
+      "search attention",
+      "rating changes"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "Either neighbouring peer group or the longer windows keep less than 75% of 3.40 (2.55)",
+      "Any version with a part removed beats 3.40"
+    ],
+    "novelty_statement": "A fragility test with limits set before the results."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 10,
+    "rationale": "Same settings as the original, so each test changes one thing.",
+    "evidence_summary": "end with the value rank checked so far is above 0.70, so this batch uses data few alphas use. china-13: default-model growth with target price and steady trading 2.84 (j2GRWrVZ); earnings quality momentum with target price and few limit days 2.37, missing only on returns (88J97eGm). The other new parts were weak or worked backwards. Alphas with low turnover or steady trading have production correlation of 0.76 or more; mL73JjG2, with sudden trading and skewness, has 0.67. 9qMv2Yz2 (mL73JjG2 at decay 15): Sharpe 2.81, production correlation 0.6427. Its faster parent failed with subindustry peers (1.91 of 2.99). Its sector-peer version is already known: 2.83 (E5z7j1PG). 9qMv2Yz2 failed its own test: 2.04 with subindustry peers against 2.11 needed. Steady trading is the part that survives narrow peer groups (Grza2EkO 3.05, xAG6LXxw 3.52), but Grza2EkO sits at 0.80 with one production alpha. Grza2EkO was submitted on 25 Dec 2026: BRAIN passed its production correlation of 0.80. BRAIN refused xAG6LXxw at 0.757. china-16: eight blends with steady trading pass every simulation limit. WjzqL2kd (quality, ratings, falling search, low turnover) passed all fragility tests: 3.48 with subindustry peers, and 2.20 without falling search. Removing forecasts improved j2GEeKQ9, so they are left out. china-19: all eight falling-search blends missed the robust-universe Sharpe limit, so that line is closed. This batch looks for a different attention measure from virtual stock portfolios, and for new company parts. china-20: fading activity in virtual portfolios scores 2.13 alone (j2GRax0j) with robust-universe Sharpe 0.88 against 0.85, so it holds where falling search doesn't. 1YKbOnmk (quality, ratings, fading activity, sold by users) 3.75. gJGOXooM (earnings quality, value, fading activity, cheap against own history) 2.68. china-21: seven of eight blends with fading activity pass every simulation limit.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Subindustry peers",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), subindustry), group_rank(ts_backfill(vec_avg(recent_earnings_momentum_score), 60), subindustry)), add(group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), subindustry), group_rank(ts_mean(mdl175_skewness, 20), subindustry))), subindustry)",
+      "rationale": "One step narrower than industry."
+    },
+    {
+      "name": "Sector peers",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), sector), group_rank(ts_backfill(vec_avg(recent_earnings_momentum_score), 60), sector)), add(group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), sector), group_rank(ts_mean(mdl175_skewness, 20), sector))), sector)",
+      "rationale": "One step broader than industry."
+    },
+    {
+      "name": "Longer windows",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(recent_earnings_momentum_score), 60), industry)), add(group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 40), 250), industry), group_rank(ts_mean(mdl175_skewness, 40), industry))), industry)",
+      "rationale": "40-day instead of 20-day average on the crowd parts."
+    },
+    {
+      "name": "Without quality",
+      "expression": "group_rank(subtract(group_rank(ts_backfill(vec_avg(recent_earnings_momentum_score), 60), industry), add(group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "Does the original beat this?"
+    },
+    {
+      "name": "Without earnings momentum",
+      "expression": "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "Does the original beat this?"
+    },
+    {
+      "name": "Without fading activity",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(recent_earnings_momentum_score), 60), industry)), group_rank(ts_mean(mdl175_skewness, 20), industry)), industry)",
+      "rationale": "Does the original beat this?"
+    },
+    {
+      "name": "Without few lottery gains",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(recent_earnings_momentum_score), 60), industry)), group_rank(ts_zscore(ts_mean(oth561_basic_stat_total_active_user_num, 20), 250), industry)), industry)",
+      "rationale": "Does the original beat this?"
+    }
+  ]
+}

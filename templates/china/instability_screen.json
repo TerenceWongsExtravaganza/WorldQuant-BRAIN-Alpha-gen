@@ -1,0 +1,1 @@
+["group_rank(divide(ts_std_dev({x}, 120), ts_mean(abs({x}), 120)), industry)"]

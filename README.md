@@ -55,6 +55,7 @@ Everything runs through one command:
 | 2. Simulate a reviewed idea | `research "<idea>" --simulate --max-candidates 8` | Yes |
 | 3. Improve one hypothesis over rounds | `campaign "<idea>" --simulate --max-total-simulations 40` | Yes |
 | 3b. Let the LLM choose the thesis, then improve it | `campaign-discover --simulate` | Yes |
+| 3c. Improve a hypothesis written outside the program (by Claude in a chat, or by you) | `campaign --round round-1.json --simulate`, then `campaign --resume <id> --simulate` | Yes |
 | 4. Re-run an edited proposal with no LLM call | `execute proposal.json [--simulate]` | Optional |
 | 5. Learn from history | `memory-search`, `area-scorecards`, `settings-scorecards`, `progress` | No (Supabase) |
 
@@ -127,6 +128,7 @@ stalled rounds, or the round or simulation budget.
 |---|---|
 | `docs/ACE_RESEARCH_WORKFLOW.md` | How the whole system works, for people and AI agents |
 | `docs/COMMANDS.md` | Full detail for every command |
+| `docs/HANDOFF.md` | Writing campaign rounds without the built-in model |
 | `docs/CONFIGURATION.md` | Every `.env` setting: model provider, Telegram, sessions, progress, storage |
 | `sql/README.md` | Setting up Supabase |
 | `docs/LLM_ALPHA_AUTHORING_GUIDE.md` | The contract the planner must follow |

@@ -1,0 +1,6 @@
+[
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_in_4idp), 60), subindustry), group_rank(ts_zscore(ts_mean(mdl175_tvp, 20), 250), subindustry)), subindustry)",
+ "group_rank(subtract(group_rank(ts_backfill(vec_avg(mdl138_in_4idp), 120), industry), group_rank(ts_zscore(ts_mean(mdl175_tvp, 40), 250), industry)), industry)",
+ "group_rank(ts_backfill(vec_avg(mdl138_in_4idp), 60), industry)",
+ "group_rank(reverse(group_rank(ts_zscore(ts_mean(mdl175_tvp, 20), 250), industry)), industry)"
+]

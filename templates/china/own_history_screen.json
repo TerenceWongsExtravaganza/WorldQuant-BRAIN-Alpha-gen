@@ -1,0 +1,3 @@
+[
+ "group_rank(ts_zscore(ts_mean({x}, 20), 250), industry)"
+]

@@ -1,0 +1,70 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Investors underrate recurring profit and overrate one-offs",
+    "economic_rationale": "Headline earnings mix recurring operating profit with one-off items such as asset sales and write-downs. Recurring gains tend to last and one-offs do not. If investors react to the headline number, a company whose improvement comes from recurring profit is underpriced, and one whose improvement comes from one-offs is overpriced. The gap should close as later quarters confirm which gains lasted.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "fundamentals",
+      "earnings"
+    ],
+    "mechanisms": [
+      "quality"
+    ],
+    "catalysts": [
+      "earnings_release"
+    ],
+    "data_concepts": [
+      "recurring profitability",
+      "transitory income",
+      "operating margin"
+    ],
+    "horizon_days": 120,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "The recurring-minus-one-off spread is no better than the change in total profitability",
+      "Sharpe below 0.5 across all spread measures",
+      "Results are negative in a third or more of the years"
+    ],
+    "novelty_statement": "Broad quality and accrual signals are crowded. This splits profit changes into recurring and one-off parts using a dataset with two BRAIN users, and tests the split directly against total profitability."
+  },
+  "settings": {
+    "neutralization": "SUBINDUSTRY",
+    "decay": 0,
+    "rationale": "Subindustry neutral because margins are only comparable between similar businesses; no decay because quarterly data already changes slowly.",
+    "evidence_summary": "No results exist yet for this hypothesis, so these are starting values chosen from the mechanism.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Total profit change",
+      "expression": "group_rank(ts_backfill(return_on_operating_assets_change, lookback=120), subindustry)",
+      "rationale": "The baseline the split has to beat: change in return on operating assets, one-offs included."
+    },
+    {
+      "name": "Recurring minus one-off",
+      "expression": "group_rank(subtract(group_rank(ts_backfill(recurring_return_on_assets_change, lookback=120), subindustry), group_rank(ts_backfill(transitory_return_on_equity_change, lookback=120), subindustry)), subindustry)",
+      "rationale": "The core test: buys recurring improvement and sells one-off improvement within the same subindustry."
+    },
+    {
+      "name": "Fade one-off gains only",
+      "expression": "group_rank(reverse(ts_backfill(transitory_return_on_equity_change, lookback=120)), subindustry)",
+      "rationale": "Shows which side of the idea carries the return, by testing the one-off part alone."
+    },
+    {
+      "name": "Recurring gains at steady companies",
+      "expression": "group_rank(multiply(group_rank(ts_backfill(recurring_return_on_assets_change, lookback=120), subindustry), group_rank(reverse(ts_backfill(recurring_return_on_assets_relative_volatility, lookback=120)), subindustry)), subindustry)",
+      "rationale": "An improvement should be more believable where recurring profit has been stable."
+    },
+    {
+      "name": "Recurring share against own history",
+      "expression": "group_rank(ts_rank(subtract(ts_backfill(recurring_return_on_assets_change, lookback=120), ts_backfill(transitory_return_on_equity_change, lookback=120)), 250), subindustry)",
+      "rationale": "Compares each company with its own past year, which avoids favouring permanently profitable companies."
+    },
+    {
+      "name": "Operating margin confirms",
+      "expression": "group_rank(add(group_rank(ts_backfill(recurring_return_on_assets_change, lookback=120), subindustry), group_rank(ts_backfill(nopat_margin_change, lookback=120), subindustry)), subindustry)",
+      "rationale": "Two separate recurring measures must agree, which reduces the effect of accounting noise in one."
+    }
+  ]
+}

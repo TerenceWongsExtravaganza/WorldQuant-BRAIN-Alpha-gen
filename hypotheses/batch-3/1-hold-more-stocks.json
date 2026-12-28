@@ -1,0 +1,70 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Insiders buying as short sellers back off, held in enough stocks to be tradable",
+    "economic_rationale": "When a company's insiders turn to buying while short interest falls below what a model predicts, two informed groups are changing their minds in the same direction. The first run found this signal (kqGqxW7z, Sharpe 1.19), but it held only about 50 stocks a side and put 15% of its weight in one. If the effect is real it should survive when more stocks qualify and in larger companies.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "alternative_data",
+      "liquidity_flows"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "corporate_action"
+    ],
+    "data_concepts": [
+      "insider transactions",
+      "short interest surprise"
+    ],
+    "horizon_days": 20,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "Sharpe falls below 0.8 once more stocks are held",
+      "Either half alone does as well as the combination",
+      "Sharpe is near zero in the 1,000 largest stocks"
+    ],
+    "novelty_statement": "A repair of one alpha from our own run, changing one thing at a time. The insider ratio fields have almost no recorded users."
+  },
+  "settings": {
+    "neutralization": "SUBINDUSTRY",
+    "decay": 4,
+    "truncation": 0.03,
+    "rationale": "Same as kqGqxW7z except truncation, cut from 0.08 to 0.03 because one stock held 15% of the weight.",
+    "evidence_summary": "kqGqxW7z: Sharpe 1.19, fitness 0.83, turnover 30%, after-cost Sharpe 0.81, top 200 stocks 0.17, 15% in one stock.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Smaller position limit",
+      "expression": "ts_decay_linear(group_rank(reverse(ts_corr(buy_to_sell_ratio_all_20d, divide(short_interest_surprise_value, short_interest_predicted_value), 20)), subindustry), 5)",
+      "rationale": "The original formula with only the truncation changed."
+    },
+    {
+      "name": "Rank within sector",
+      "expression": "ts_decay_linear(group_rank(reverse(ts_corr(buy_to_sell_ratio_all_20d, divide(short_interest_surprise_value, short_interest_predicted_value), 20)), sector), 5)",
+      "rationale": "Bigger groups, so a stock no longer needs close peers with insider trades to get a position."
+    },
+    {
+      "name": "Rank across the market",
+      "expression": "ts_decay_linear(rank(reverse(ts_corr(buy_to_sell_ratio_all_20d, divide(short_interest_surprise_value, short_interest_predicted_value), 20))), 5)",
+      "rationale": "The widest comparison."
+    },
+    {
+      "name": "Filled insider ratio",
+      "expression": "ts_decay_linear(group_rank(reverse(ts_corr(buy_sell_ratio_all_20d_filled, divide(short_interest_surprise_value, short_interest_predicted_value), 20)), subindustry), 5)",
+      "rationale": "The same ratio with missing days filled: 88% coverage instead of 74%."
+    },
+    {
+      "name": "Sixty-day window",
+      "expression": "ts_decay_linear(group_rank(reverse(ts_corr(buy_to_sell_ratio_all_20d, divide(short_interest_surprise_value, short_interest_predicted_value), 60)), subindustry), 5)",
+      "rationale": "A longer window gives more companies at least one insider trade, and should trade less."
+    },
+    {
+      "name": "Keep the last reading",
+      "expression": "ts_decay_linear(group_rank(ts_backfill(reverse(ts_corr(buy_to_sell_ratio_all_20d, divide(short_interest_surprise_value, short_interest_predicted_value), 20)), 20), subindustry), 5)",
+      "rationale": "Holds the last valid reading for up to 20 days instead of dropping the stock."
+    }
+  ]
+}

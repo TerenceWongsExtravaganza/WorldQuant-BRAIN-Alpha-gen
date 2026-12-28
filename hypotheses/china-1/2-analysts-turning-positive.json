@@ -1,0 +1,69 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "China investors react slowly when analysts raise their forecasts",
+    "economic_rationale": "Few institutions follow most China stocks and private investors watch price more than forecasts, so upward changes in profit forecasts take weeks to be priced.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "estimates"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "estimate revisions",
+      "target price",
+      "earnings surprise"
+    ],
+    "horizon_days": 40,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "Forecast changes alone are below Sharpe 1.0",
+      "It works only where few analysts cover the stock",
+      "Later years are flat"
+    ],
+    "novelty_statement": "China forecasts from a local data vendor, compared with surprises and price targets."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 0,
+    "rationale": "Default China settings, so results compare with the reversal test.",
+    "evidence_summary": "No earlier China alpha of ours passed. Plain 5-day reversal 1.67, 20-day 1.29.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Forecast momentum",
+      "expression": "group_rank(ts_mean(ts_backfill(vec_avg(mdl14_ocs_me_tse), 60), 20), industry)",
+      "rationale": "Vendor score, high means forecasts are rising."
+    },
+    {
+      "name": "Monthly forecast change",
+      "expression": "group_rank(ts_mean(ts_backfill(vec_avg(monthly_consensus_change_score), 60), 20), industry)",
+      "rationale": "A simpler score with wider coverage."
+    },
+    {
+      "name": "Room to target price",
+      "expression": "group_rank(ts_mean(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), 20), industry)",
+      "rationale": "Analysts may simply be too hopeful, so this could fail."
+    },
+    {
+      "name": "Profit surprise",
+      "expression": "group_rank(ts_mean(mdl175_sue, 20), industry)",
+      "rationale": "Actual profit against expectation."
+    },
+    {
+      "name": "Rating changes",
+      "expression": "group_rank(ts_mean(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), 20), industry)",
+      "rationale": "Vendor score of two-month rating changes."
+    },
+    {
+      "name": "Forecast momentum without overtrading",
+      "expression": "group_rank(subtract(group_rank(ts_mean(ts_backfill(vec_avg(monthly_consensus_change_score), 60), 20), industry), group_rank(ts_mean(mdl175_davol20, 5), industry)), industry)",
+      "rationale": "The core test: rising forecasts that the crowd has not chased."
+    }
+  ]
+}

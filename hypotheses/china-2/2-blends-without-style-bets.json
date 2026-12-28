@@ -1,0 +1,73 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "The same blends without broad style bets",
+    "economic_rationale": "Private investors in China chase active, lottery-like shares and overlook gradual improvement in profits and forecasts. Each sign is weak and fails at different times, so a stock that shows several of them at once is mispriced more reliably.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "fundamentals",
+      "estimates",
+      "technical"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "performance deviation",
+      "rating changes",
+      "gain variance",
+      "skewness",
+      "target price"
+    ],
+    "horizon_days": 40,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "No blend beats quality with few lottery gains (1.38)",
+      "Later years are weaker than earlier ones",
+      "The gain comes from one part only"
+    ],
+    "novelty_statement": "Equal-weight blends only, with no tuning of weights, because the parts were chosen after seeing their results."
+  },
+  "settings": {
+    "neutralization": "SLOW_AND_FAST",
+    "decay": 0,
+    "rationale": "Removes slow and fast risk factors, because nearly every part lost in 2015, when small, volatile shares surged.",
+    "evidence_summary": "china-1: quality with few lottery gains 1.38, quality with rising forecasts 1.32, rating changes 1.02, lottery gains reversed 1.02, skewness reversed 0.90, target price room 0.84 (the only one positive in 2015). Quality alone 0.33.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Quality, ratings, few lottery gains",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), group_rank(ts_mean(mdl175_gainvariance60, 20), industry)), industry)",
+      "rationale": "Three separate reasons, all with wide coverage."
+    },
+    {
+      "name": "Same, plus target price room",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), group_rank(ts_mean(mdl175_gainvariance60, 20), industry)), industry)",
+      "rationale": "Adds the only part that made money in 2015."
+    },
+    {
+      "name": "Same, plus low skewness",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_gainvariance60, 20), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "A second lottery measure, unrelated to volatility."
+    },
+    {
+      "name": "Quality, ratings, no trading jump or skewness",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry)), add(group_rank(ts_mean(mdl175_davol20, 5), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "Drops the volatility measure, which lost most in 2015."
+    },
+    {
+      "name": "Quality, ratings, forecasts, few lottery gains",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(monthly_consensus_change_score), 60), industry))), group_rank(ts_mean(mdl175_gainvariance60, 20), industry)), industry)",
+      "rationale": "Uses both analyst signs."
+    },
+    {
+      "name": "Quality, ratings, target price, no trading jump or skewness",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), industry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), industry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), industry))), add(group_rank(ts_mean(mdl175_davol20, 5), industry), group_rank(ts_mean(mdl175_skewness, 20), industry))), industry)",
+      "rationale": "The fourth blend plus the part that did well in 2015."
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Companies with cash-backed profits and share buybacks outperform their industry",
+    "economic_rationale": "Profits made of accruals tend to reverse, and companies that buy back shares tend to be cheap in the eyes of their managers. Investors focused on headline profit are slow to price both.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "fundamentals",
+      "corporate_actions"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "accruals",
+      "buyback yield",
+      "chart pattern similarity"
+    ],
+    "horizon_days": 120,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "Both scores alone are below Sharpe 0.5",
+      "Combining them adds nothing",
+      "The effect is limited to small companies"
+    ],
+    "novelty_statement": "Holds the controls for the first file, and tests a combination that uses no short selling at all."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 4,
+    "rationale": "Same settings as batches 4 and 5, so results compare directly.",
+    "evidence_summary": "Neither score has been tested by us. Falling chart shape alone 0.73.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Clean accounts alone",
+      "expression": "group_rank(eq_vr_dlra1_new_accruals_component, industry)",
+      "rationale": "Control: what this score does by itself."
+    },
+    {
+      "name": "Buybacks alone",
+      "expression": "group_rank(rel_val_buyback_yield_component_score, industry)",
+      "rationale": "Control: what this score does by itself."
+    },
+    {
+      "name": "Clean accounts and buybacks",
+      "expression": "group_rank(add(group_rank(eq_vr_dlra1_new_accruals_component, industry), group_rank(rel_val_buyback_yield_component_score, industry)), industry)",
+      "rationale": "The core test."
+    },
+    {
+      "name": "Clean accounts and falling shape",
+      "expression": "group_rank(add(group_rank(eq_vr_dlra1_new_accruals_component, industry), group_rank(ts_quantile(descending_scallop_similarity_median_h40w, 126), industry)), industry)",
+      "rationale": "Unrelated data, no short selling."
+    },
+    {
+      "name": "Buybacks and falling shape",
+      "expression": "group_rank(add(group_rank(rel_val_buyback_yield_component_score, industry), group_rank(ts_quantile(descending_scallop_similarity_median_h40w, 126), industry)), industry)",
+      "rationale": "Unrelated data, no short selling."
+    },
+    {
+      "name": "All three",
+      "expression": "group_rank(add(add(group_rank(eq_vr_dlra1_new_accruals_component, industry), group_rank(rel_val_buyback_yield_component_score, industry)), group_rank(ts_quantile(descending_scallop_similarity_median_h40w, 126), industry)), industry)",
+      "rationale": "Three separate reasons within three fields."
+    }
+  ]
+}

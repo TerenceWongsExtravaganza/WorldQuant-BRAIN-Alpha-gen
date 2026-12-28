@@ -1,0 +1,72 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Cheap, sound China companies that the crowd ignores outperform",
+    "economic_rationale": "Baidu searches show when private investors crowd into a share, and that attention reverses. Quality and analyst views say which quiet shares deserve a higher price. Search data comes from outside the market, so fewer people trade on it.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "alternative_data",
+      "fundamentals"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "search interest",
+      "performance deviation",
+      "rating changes",
+      "skewness",
+      "target price"
+    ],
+    "horizon_days": 40,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "The slower search signal loses most of its Sharpe",
+      "Blends don't beat both parts",
+      "2023 stays flat"
+    ],
+    "novelty_statement": "Adds outside attention data to the blend that came closest, to lower crowding and turnover."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 0,
+    "rationale": "Raised every china-4 blend tested both ways by 1.0 to 1.5.",
+    "evidence_summary": "china-1: quality with few lottery gains 1.38, quality with rising forecasts 1.32, rating changes 1.02, lottery gains reversed 1.02, skewness reversed 0.90, target price room 0.84 (the only one positive in 2015). Quality alone 0.33. china-2: quality, ratings and target price less trading jump and skewness 2.00 (INDUSTRY), too crowded at 0.80. china-3 (STATISTICAL): falling search interest 2.07 but 27% turnover and weak robust-universe result; comment mood -1.97, negative every year. china-4 (STATISTICAL): quality, ratings, target price less search and skewness 4.28, failing only robust-universe Sharpe (1.58 against 1.71); the version with trading jumps in place of search 2.99 with no failed checks.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Cheap, good credit, falling search",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), industry), group_rank(ts_backfill(vec_avg(region_credit_quality_percentile_rank), 60), industry)), group_rank(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 20), 250), industry)), industry)",
+      "rationale": "Value and credit scores from an unused dataset."
+    },
+    {
+      "name": "Rising forecasts, cheap, low skewness",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(monthly_consensus_change_score), 60), industry), group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), industry)), group_rank(ts_mean(mdl175_skewness, 20), industry)), industry)",
+      "rationale": "No quality, ratings or search, so it should differ from the leader."
+    },
+    {
+      "name": "Efficient, cheap, few first-time buyers",
+      "expression": "group_rank(subtract(add(group_rank(ts_mean(star_eq_ope_rank, 20), industry), group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), industry)), group_rank(ts_mean(divide(oth561_basic_stat_first_buy_user_num, oth561_basic_stat_total_active_user_num), 20), industry)), industry)",
+      "rationale": "Operating efficiency from a third vendor and a new crowd measure."
+    },
+    {
+      "name": "Rising forecasts, efficient, falling search",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(monthly_consensus_change_score), 60), industry), group_rank(ts_mean(star_eq_ope_rank, 20), industry)), group_rank(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 20), 250), industry)), industry)",
+      "rationale": "Different fundamentals with the same attention measure."
+    },
+    {
+      "name": "Cheap, profit above its norm, no trading jump",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), industry), group_rank(ts_backfill(vec_avg(mdl138_in_4idp), 60), industry)), group_rank(ts_mean(mdl175_davol20, 5), industry)), industry)",
+      "rationale": "Plain profit instead of the quality composite."
+    },
+    {
+      "name": "Rising forecasts, cheap, few newcomers, low turnover",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(monthly_consensus_change_score), 60), industry), group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), industry)), add(group_rank(ts_mean(divide(oth561_basic_stat_first_buy_user_num, oth561_basic_stat_total_active_user_num), 20), industry), group_rank(ts_mean(mdl175_stoa, 20), industry))), industry)",
+      "rationale": "Two crowd measures not used in the leader."
+    }
+  ]
+}

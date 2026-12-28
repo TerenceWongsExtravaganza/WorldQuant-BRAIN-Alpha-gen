@@ -1,0 +1,67 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "A persistently high share of short selling predicts lower returns",
+    "economic_rationale": "Short sellers pay to hold their positions, so a stock where short sales stay a large share of trading for months is one that informed traders keep betting against. Other investors react slowly because the figures get little attention. This round looks for the form that measures it best before anything is added.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "liquidity_flows"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "short selling"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "No version beats the 60-day industry rank",
+      "Nearby windows disagree sharply",
+      "The effect is gone within size groups"
+    ],
+    "novelty_statement": "A follow-up to one control from batch 4, changing one thing at a time."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 4,
+    "rationale": "Same settings as KPz3v2Vk, so each test changes one thing.",
+    "evidence_summary": "KPz3v2Vk: 60-day short share alone, Sharpe 0.83, fitness 0.42, turnover 3%, about 1,560 stocks a side, 8 of 10 years positive, 2023 flat.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Longer window",
+      "expression": "group_rank(reverse(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 120)), industry)",
+      "rationale": "Is slower better?"
+    },
+    {
+      "name": "Shorter window",
+      "expression": "group_rank(reverse(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 20)), industry)",
+      "rationale": "Is fresher better?"
+    },
+    {
+      "name": "Closer peers",
+      "expression": "group_rank(reverse(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60)), subindustry)",
+      "rationale": "Compares with closer peers."
+    },
+    {
+      "name": "Within size groups",
+      "expression": "group_rank(reverse(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60)), bucket(rank(market_capitalization_dlr1), range=\"0.1,1,0.1\"))",
+      "rationale": "Large companies are shorted differently."
+    },
+    {
+      "name": "Against its own year",
+      "expression": "group_rank(reverse(ts_zscore(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 20), 250)), industry)",
+      "rationale": "Unusual for the company instead of high against peers."
+    },
+    {
+      "name": "Regular hours only",
+      "expression": "group_rank(reverse(ts_mean(divide(executed_short_trade_share_count, aggregate_executed_trade_share_count), 60)), industry)",
+      "rationale": "A close relative from the same dataset. A real effect should survive the swap."
+    }
+  ]
+}

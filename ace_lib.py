@@ -1,3 +1,4 @@
+import contextlib
 
 import getpass
 import json
@@ -648,6 +649,20 @@ def check_session_and_relogin(s: SingleSession) -> SingleSession:
     return s
 
 
+# How often, and how far apart, to ask again when BRAIN reports every slot busy.
+SLOT_BUSY_RETRIES = 10
+SLOT_BUSY_WAIT_SECONDS = 15
+
+
+def _simulation_slot(s: SingleSession):
+    """The shared limit on running simulations, when the caller set one.
+
+    Overlapping calls each start their own threads, so without a shared limit
+    they could exceed BRAIN's slots and have simulations refused.
+    """
+    return getattr(s, "_simulation_gate", None) or contextlib.nullcontext()
+
+
 def start_simulation(s: SingleSession, simulate_data: Union[list[dict], dict]) -> requests.Response:
     """
     Start a simulation with the provided simulation data.
@@ -663,6 +678,16 @@ def start_simulation(s: SingleSession, simulate_data: Union[list[dict], dict]) -
         requests.exceptions.RequestException: If there's an error in the API request.
     """
     simulate_response = s.post(brain_api_url + "/simulations", json=simulate_data)
+    # BRAIN can take a moment to release a slot after a batch ends or breaks,
+    # so wait for it rather than losing the simulation.
+    for _ in range(SLOT_BUSY_RETRIES):
+        if (
+            simulate_response.status_code // 100 == 2
+            or "CONCURRENT_SIMULATION_LIMIT" not in simulate_response.text
+        ):
+            break
+        time.sleep(SLOT_BUSY_WAIT_SECONDS)
+        simulate_response = s.post(brain_api_url + "/simulations", json=simulate_data)
     return simulate_response
 
 
@@ -1116,11 +1141,12 @@ def simulate_multi_alpha(
         requests.exceptions.RequestException: If there's an error in the API requests.
     """
 
-    s = check_session_and_relogin(s)
     if len(simulate_data_list) == 1:
         return [simulate_single_alpha(s, simulate_data_list[0])]
-    simulate_response = start_simulation(s, simulate_data_list)
-    simulation_result = multisimulation_progress(s, simulate_response)
+    with _simulation_slot(s):
+        s = check_session_and_relogin(s)
+        simulate_response = start_simulation(s, simulate_data_list)
+        simulation_result = multisimulation_progress(s, simulate_response)
 
     if not simulation_result["completed"]:
         return [{"alpha_id": None, "simulate_data": x} for x in simulate_data_list]
@@ -1285,9 +1311,10 @@ def simulate_single_alpha(
         requests.exceptions.RequestException: If there's an error in the API requests.
     """
 
-    s = check_session_and_relogin(s)
-    simulate_response = start_simulation(s, simulate_data)
-    simulation_result = simulation_progress(s, simulate_response)
+    with _simulation_slot(s):
+        s = check_session_and_relogin(s)
+        simulate_response = start_simulation(s, simulate_data)
+        simulation_result = simulation_progress(s, simulate_response)
 
     if not simulation_result["completed"]:
         return {"alpha_id": None, "simulate_data": simulate_data}

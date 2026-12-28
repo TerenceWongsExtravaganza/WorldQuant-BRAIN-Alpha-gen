@@ -1,0 +1,69 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "A widening call-put volatility gap leads the stock price",
+    "economic_rationale": "Traders with an informed view often use options first, for leverage. Buying calls or selling puts lifts call implied volatility relative to put implied volatility at the same maturity. If stock investors react late, stocks whose call-put gap has recently widened against industry peers should outperform over the next few weeks. The change in the gap matters more than its level, because the level mostly reflects borrowing cost.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "volatility"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "call and put implied volatility",
+      "option open interest",
+      "volatility skew"
+    ],
+    "horizon_days": 20,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "The change in the gap has Sharpe below 0.5 at both the 90-day and 360-day maturities",
+      "The level of the gap works but its change does not, which would point to borrowing cost rather than information",
+      "Sharpe falls by more than half after risk neutralization"
+    ],
+    "novelty_statement": "The call-put gap is well known, so its plain level is probably crowded. This uses changes, agreement across maturities and open interest, on option-horizon fields that few or no BRAIN alphas use."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 4,
+    "rationale": "Industry neutral because volatility levels differ by industry; light decay to limit trading on noisy daily quotes.",
+    "evidence_summary": "No results exist yet for this hypothesis, so these are starting values chosen from the mechanism.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Gap change, 90-day",
+      "expression": "group_rank(ts_delta(ts_mean(subtract(implied_volatility_call_90d_medium_term, atm_put_volatility_90d_medium_term), 5), 20), industry)",
+      "rationale": "The core test: a one-month change in the smoothed 90-day call-put gap against industry peers."
+    },
+    {
+      "name": "Gap change, 360-day",
+      "expression": "group_rank(ts_delta(ts_mean(subtract(implied_volatility_call_360d_medium_term, atm_put_volatility_360d_medium_term_2), 5), 20), industry)",
+      "rationale": "The same change at a long maturity, where hedging flow and noise around earnings matter less."
+    },
+    {
+      "name": "Gap level against own history",
+      "expression": "group_rank(ts_zscore(subtract(implied_volatility_call_90d_medium_term, atm_put_volatility_90d_medium_term), 120), industry)",
+      "rationale": "A control: compares the gap with its own normal level, which removes a steady borrowing-cost effect."
+    },
+    {
+      "name": "Both maturities agree",
+      "expression": "group_rank(multiply(ts_rank(subtract(implied_volatility_call_90d_medium_term, atm_put_volatility_90d_medium_term), 60), ts_rank(subtract(implied_volatility_call_360d_medium_term, atm_put_volatility_360d_medium_term_2), 60)), industry)",
+      "rationale": "Informed demand should lift both maturities, while a single noisy quote lifts only one."
+    },
+    {
+      "name": "Gap change with fewer puts held",
+      "expression": "group_rank(subtract(ts_zscore(subtract(implied_volatility_call_90d_medium_term, atm_put_volatility_90d_medium_term), 60), ts_zscore(put_call_open_interest_ratio_90d_medium_term_2, 60)), industry)",
+      "rationale": "Combines the price signal with positions: the gap rises while open interest moves from puts to calls."
+    },
+    {
+      "name": "Gap and skew stop moving together",
+      "expression": "group_rank(reverse(ts_corr(subtract(implied_volatility_call_90d_medium_term, atm_put_volatility_90d_medium_term), mean_volatility_skew_90d_medium_term, 60)), industry)",
+      "rationale": "Uses the two-field correlation shape that did best in earlier runs, on option data instead of news."
+    }
+  ]
+}

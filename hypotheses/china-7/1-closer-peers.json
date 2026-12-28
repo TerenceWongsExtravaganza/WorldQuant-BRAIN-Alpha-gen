@@ -1,0 +1,71 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "The candidates compared with closer peers stay strong and are less crowded",
+    "economic_rationale": "Private investors in China chase shares that have just become active and neglect cheap companies whose profits are improving. Value says the price is low, profit against its own history says the company is not failing, and quiet trading says the crowd has not noticed.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "valuation",
+      "fundamentals"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "valuation score",
+      "performance deviation",
+      "turnover rate",
+      "rating changes"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "Production correlation doesn't move",
+      "Sharpe falls by more than a quarter",
+      "The two-year Sharpe drops below 2.07"
+    ],
+    "novelty_statement": "Changes one thing at a time to move away from other users' alphas, as two forum posts suggest."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 0,
+    "rationale": "Only the peer group changes.",
+    "evidence_summary": "china-1: quality with few lottery gains 1.38, quality with rising forecasts 1.32, rating changes 1.02, lottery gains reversed 1.02, skewness reversed 0.90, target price room 0.84 (the only one positive in 2015). Quality alone 0.33. china-2: quality, ratings and target price less trading jump and skewness 2.00 (INDUSTRY), too crowded at 0.80. china-3 (STATISTICAL): falling search interest 2.07 but 27% turnover and weak robust-universe result; comment mood -1.97, negative every year. china-4 (STATISTICAL): quality, ratings, target price less search and skewness 4.28, failing only robust-universe Sharpe (1.58 against 1.71); the version with trading jumps in place of search 2.99 with no failed checks. china-5 (STATISTICAL): cheap with profit above its norm and no trading jump 3.28, positive all ten years, no failed checks. Blends using search data keep missing the robust-universe check when they get stronger. china-6: 9 of 12 swaps kept every stored check. Production correlations so far: 0.73 cheap with profit and no trading jump, 0.73 quality, ratings and forecasts less search, 0.78 quality and ratings less search and turnover. The limit is 0.70.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Cheap, profit, no trading jump",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), subindustry), group_rank(ts_backfill(vec_avg(mdl138_in_4idp), 60), subindustry)), group_rank(ts_mean(mdl175_davol20, 5), subindustry)), subindustry)",
+      "rationale": "The candidate closest to the limit with ten full years."
+    },
+    {
+      "name": "Quality, ratings, forecasts, falling search",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), subindustry), add(group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), subindustry), group_rank(ts_backfill(vec_avg(monthly_consensus_change_score), 60), subindustry))), group_rank(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 20), 250), subindustry)), subindustry)",
+      "rationale": "Just over the limit."
+    },
+    {
+      "name": "Quality, ratings, falling search, low turnover",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_4idpqc), 60), subindustry), group_rank(ts_backfill(vec_avg(bimonthly_rating_shift_score), 60), subindustry)), add(group_rank(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 20), 250), subindustry), group_rank(ts_mean(mdl175_stoa, 20), subindustry))), subindustry)",
+      "rationale": "Furthest over the limit."
+    },
+    {
+      "name": "Cheap, profit, target price, low skewness",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), subindustry), add(group_rank(ts_backfill(vec_avg(mdl138_in_4idp), 60), subindustry), group_rank(ts_backfill(vec_avg(mdl14_2_d1_target_price_space), 60), subindustry))), group_rank(ts_mean(mdl175_skewness, 20), subindustry)), subindustry)",
+      "rationale": "The best china-6 result."
+    },
+    {
+      "name": "EBITDA above its norm, cheap, few newcomers",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_pdi3_ebitda), 60), subindustry), group_rank(ts_backfill(vec_avg(region_valuation_percentile_rank), 60), subindustry)), group_rank(ts_mean(divide(oth561_basic_stat_first_buy_user_num, oth561_basic_stat_total_active_user_num), 20), subindustry)), subindustry)",
+      "rationale": "Positive every year."
+    },
+    {
+      "name": "Return on assets, dividend yield, quiet trading",
+      "expression": "group_rank(subtract(add(group_rank(ts_backfill(vec_avg(mdl138_aor_4idpq), 60), subindustry), group_rank(ts_mean(dividend_yield_percent_current, 20), subindustry)), add(group_rank(ts_mean(mdl175_skewness, 20), subindustry), group_rank(ts_mean(mdl175_stoa, 20), subindustry))), subindustry)",
+      "rationale": "Shares no field with the first."
+    }
+  ]
+}

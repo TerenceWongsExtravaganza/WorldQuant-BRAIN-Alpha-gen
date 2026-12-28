@@ -1,0 +1,71 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "China shares that lose the crowd's attention beat those that suddenly gain it",
+    "economic_rationale": "A burst of searches, posts and first-time buyers in China often marks the end of a run, because new buyers arrive last. Shares the crowd has just left are cheaper than they should be.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "alternative_data",
+      "news_sentiment"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "search interest",
+      "forum activity",
+      "model portfolio trades",
+      "investor questions"
+    ],
+    "horizon_days": 20,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "Search and forum measures disagree",
+      "The effect is only price reversal under another name",
+      "Trading costs take most of the return"
+    ],
+    "novelty_statement": "Measures attention directly from searches, posts and public portfolios instead of from price or volume."
+  },
+  "settings": {
+    "neutralization": "STATISTICAL",
+    "decay": 0,
+    "rationale": "BRAIN's own China tips say to start with statistical neutralization.",
+    "evidence_summary": "Two consultant posts report strong China results from stock-forum mood, one at Sharpe 2.3 before other changes. Self-reported, not checked by us.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Falling search interest",
+      "expression": "group_rank(reverse(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 5), 120)), industry)",
+      "rationale": "Baidu searches against the share's own past."
+    },
+    {
+      "name": "Falling forum activity",
+      "expression": "group_rank(reverse(ts_zscore(ts_mean(vec_count(sentiment_numeric_label_2), 5), 120)), industry)",
+      "rationale": "Number of posts against the share's own past."
+    },
+    {
+      "name": "Few first-time buyers",
+      "expression": "group_rank(reverse(ts_mean(divide(oth561_basic_stat_first_buy_user_num, oth561_basic_stat_total_active_user_num), 20)), industry)",
+      "rationale": "First-time buyers as a share of active users of a portfolio site."
+    },
+    {
+      "name": "More users selling than buying",
+      "expression": "group_rank(reverse(ts_mean(divide(subtract(oth561_basic_stat_net_buy_user_num, oth561_basic_stat_net_sell_user_num), oth561_basic_stat_total_active_user_num), 20)), industry)",
+      "rationale": "Tests whether the crowd is wrong. A negative result means it is right."
+    },
+    {
+      "name": "Companies answering investor questions",
+      "expression": "group_rank(ts_mean(vec_sum(qa_session_indicator), 60), industry)",
+      "rationale": "Open companies answer more questions. A different use of the same data."
+    },
+    {
+      "name": "Mood up while attention falls",
+      "expression": "group_neutralize(add(group_rank(ts_mean(vec_avg(sentiment_numeric_label_2), 20), industry), group_rank(reverse(ts_zscore(ts_mean(vec_avg(aggregate_search_interest_score), 5), 120)), industry)), bucket(rank(mdl175_trevenuettm), range=\"0,1,0.05\"))",
+      "rationale": "Joins both files: hopeful holders, but no crowd."
+    }
+  ]
+}

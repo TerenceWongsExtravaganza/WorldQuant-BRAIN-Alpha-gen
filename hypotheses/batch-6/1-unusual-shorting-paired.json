@@ -1,0 +1,71 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Low short selling is more reliable when the company's accounts or buybacks agree",
+    "economic_rationale": "Short sellers pay to hold their positions, so a stock where short sales stay a large share of trading for months is one that informed traders keep betting against. Other investors react slowly because the figures get little attention. Clean earnings and share buybacks are separate evidence, from the accounts and from management, that a lightly shorted company is sound.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "liquidity_flows",
+      "fundamentals"
+    ],
+    "mechanisms": [
+      "information_diffusion"
+    ],
+    "catalysts": [
+      "none"
+    ],
+    "data_concepts": [
+      "short selling",
+      "accruals",
+      "buyback yield",
+      "chart pattern similarity"
+    ],
+    "horizon_days": 60,
+    "expected_turnover": "low",
+    "falsification_conditions": [
+      "No pair beats unusual short selling alone (1.11)",
+      "The gain comes from the partner alone",
+      "2023 stays negative"
+    ],
+    "novelty_statement": "Adds accounting and buyback evidence to short selling. The short selling parts were picked after seeing results, so any pass needs separate checks."
+  },
+  "settings": {
+    "neutralization": "INDUSTRY",
+    "decay": 4,
+    "rationale": "Same settings as batches 4 and 5, so results compare directly.",
+    "evidence_summary": "Batch 5: unusual short selling alone 1.11 (2023 -0.92), 60-day level alone 0.83, level with falling chart shape 1.22 (2023 -0.06). All below 1.58.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Unusual shorting with falling shape",
+      "expression": "group_rank(subtract(group_rank(ts_quantile(descending_scallop_similarity_median_h40w, 126), industry), group_rank(ts_zscore(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 20), 250), industry)), industry)",
+      "rationale": "The two strongest single signals so far."
+    },
+    {
+      "name": "Same, closer peers",
+      "expression": "group_rank(subtract(group_rank(ts_quantile(descending_scallop_similarity_median_h40w, 126), industry), group_rank(ts_zscore(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 20), 250), industry)), subindustry)",
+      "rationale": "Does the result hold with a different final comparison?"
+    },
+    {
+      "name": "Unusual shorting with clean accounts",
+      "expression": "group_rank(subtract(group_rank(eq_vr_dlra1_new_accruals_component, industry), group_rank(ts_zscore(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 20), 250), industry)), industry)",
+      "rationale": "Low accruals mean profits are backed by cash."
+    },
+    {
+      "name": "Unusual shorting with buybacks",
+      "expression": "group_rank(subtract(group_rank(rel_val_buyback_yield_component_score, industry), group_rank(ts_zscore(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 20), 250), industry)), industry)",
+      "rationale": "Management buying back shares while short sellers stay away."
+    },
+    {
+      "name": "Steady shorting with clean accounts",
+      "expression": "group_rank(subtract(group_rank(eq_vr_dlra1_new_accruals_component, industry), group_rank(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60), industry)), industry)",
+      "rationale": "Same partner with the slower short selling measure."
+    },
+    {
+      "name": "Steady shorting with buybacks",
+      "expression": "group_rank(subtract(group_rank(rel_val_buyback_yield_component_score, industry), group_rank(ts_mean(divide(reported_short_sale_share_quantity, reported_total_trade_share_quantity), 60), industry)), industry)",
+      "rationale": "Same partner with the slower short selling measure."
+    }
+  ]
+}

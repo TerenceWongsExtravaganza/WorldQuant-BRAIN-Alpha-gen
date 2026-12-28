@@ -1,0 +1,67 @@
+{
+  "author": "claude-opus-5-6",
+  "hypothesis": {
+    "title": "Companies whose earnings forecasts keep changing do worse",
+    "economic_rationale": "When analysts keep moving their forecasts, the business is harder to predict. Optimists tend to set the price of such stocks while doubts are slow to show, so they are overpriced and later disappoint. The signal is how unstable the forecasts are, not whether they rise or fall.",
+    "expected_direction": "positive",
+    "research_domains": [
+      "estimates"
+    ],
+    "mechanisms": [
+      "quality"
+    ],
+    "catalysts": [
+      "analyst_revision"
+    ],
+    "data_concepts": [
+      "analyst estimate revisions"
+    ],
+    "horizon_days": 40,
+    "expected_turnover": "medium",
+    "falsification_conditions": [
+      "Direction of the revision explains the result as well as instability does",
+      "The result comes only from small companies and fails the sub-universe check",
+      "Sharpe below 0.5 in the core test"
+    ],
+    "novelty_statement": "Most analyst ideas follow the direction of revisions. This uses their instability, on estimate fields with no recorded users."
+  },
+  "settings": {
+    "neutralization": "SUBINDUSTRY",
+    "decay": 4,
+    "rationale": "Subindustry neutral because forecast stability differs greatly by business type.",
+    "evidence_summary": "No results of ours for these fields. A consultant on the Chinese forum describes a longer version as ready to submit.",
+    "evidence_label": "insufficient"
+  },
+  "candidates": [
+    {
+      "name": "Recent instability",
+      "expression": "group_rank(reverse(ts_rank(ts_std_dev(mean_estimate_change_pct_f12m_earnings_7d_2, 10), 60)), subindustry)",
+      "rationale": "The core test: recent instability against the company's own past."
+    },
+    {
+      "name": "Instability level",
+      "expression": "group_rank(reverse(ts_std_dev(mean_estimate_change_pct_f12m_earnings_7d_2, 60)), subindustry)",
+      "rationale": "Control: always-unstable companies, without the own-history step."
+    },
+    {
+      "name": "Direction only",
+      "expression": "group_rank(ts_mean(mean_estimate_change_pct_f12m_earnings_7d_2, 10), subindustry)",
+      "rationale": "Control: the usual revision signal. Instability has to add something different."
+    },
+    {
+      "name": "Slower instability",
+      "expression": "group_rank(reverse(ts_rank(ts_std_dev(mean_estimate_change_pct_f12m_earnings_7d_2, 60), 250)), subindustry)",
+      "rationale": "The same idea over a quarter against a year, with less trading."
+    },
+    {
+      "name": "Revenue forecasts",
+      "expression": "group_rank(reverse(ts_rank(ts_std_dev(mean_estimate_change_pct_f12m_revenue_7d, 10), 60)), subindustry)",
+      "rationale": "A close relative: revenue instead of earnings."
+    },
+    {
+      "name": "Analysts disagree",
+      "expression": "group_rank(reverse(ts_rank(divide(stddev_bias_adjusted_price_target, mean_bias_adjusted_price_target), 250)), subindustry)",
+      "rationale": "Another measure of uncertainty: a wider spread of price targets than usual."
+    }
+  ]
+}

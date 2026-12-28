@@ -191,6 +191,20 @@ submit alphas automatically. Failed campaigns write the same file with status
 The top-level `current_iteration` records the most recent attempted round;
 `campaign.rounds_completed` separately records the latest completed round.
 
+### Write the rounds yourself instead of using the model
+
+`--planner handoff` runs the same campaign from written round files, with no
+model key, and pauses between rounds for the next one:
+
+```powershell
+python run_alpha_research.py campaign --round round-1.json             # check only
+python run_alpha_research.py campaign --round round-1.json --simulate  # run it
+python run_alpha_research.py campaign --resume <campaign-id> --simulate
+```
+
+`--resume` also continues a campaign that was interrupted, in either mode.
+See [HANDOFF.md](HANDOFF.md) for the file format and rules.
+
 ## High-volume mode
 
 `volume` skips the LLM planner. It expands expression templates (slots `{x}`
@@ -211,6 +225,10 @@ python run_alpha_research.py volume --max-simulations 500 \
   --datasets analyst_earnings_ibes news18
 ```
 
+- A template file can also name its fields, to scale one idea instead of
+  mixing fields at random: `{"templates": [...], "slots": {...}}`. See
+  `templates/ideas/`. With named fields, `--max-fields`, `--datasets` and
+  `--underutilized-only` do not apply.
 - Results stream to `research_runs/volume/<region>_<universe>_d<delay>/results.jsonl`;
   alphas that pass every gate (correlation included) go to `passing.jsonl`, and
   `summary.json` lists the top 20 near misses and the most-failed checks.
@@ -242,6 +260,8 @@ python run_alpha_research.py volume --max-simulations 500 \
   best days, or trades on under half of the days since its first trade (or
   under 252 days in all). Currency codes, dates and
   forecast/actual flags are never used as fields.
+- `--no-correlation-checks` simulates without asking BRAIN for correlations, so
+  other checks don't wait behind them. Run `--recheck-correlations` later.
 - `--recheck-correlations` runs only the correlation engine over the queue
   (no simulations), e.g. after an outage.
 - Follow-ups: outside CHN, an alpha with Sharpe at or below -1.0 is retried
