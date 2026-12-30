@@ -264,11 +264,23 @@ python run_alpha_research.py volume --max-simulations 500 \
   other checks don't wait behind them. Run `--recheck-correlations` later.
 - `--recheck-correlations` runs only the correlation engine over the queue
   (no simulations), e.g. after an outage.
+- Power Pool: alphas that fit BRAIN's Power Pool rules go to
+  `power_pool.jsonl`, separate from `passing.jsonl`, when a run ends. The bar
+  is Sharpe 1.0, at most 8 operators and 3 fields, turnover 1% to 70%, and no
+  failed check other than Fitness, IS ladder, 2-year Sharpe, concentrated
+  weight or correlation, which are listed as warnings. These are candidates
+  only: check Power Pool correlation (below 0.5), the active theme and, where
+  `to_check` lists `PNL_ARTEFACT`, the PnL on BRAIN first.
+- `--screen-power-pool` rebuilds that file from saved results, with no
+  sign-in and no simulations. Pass the run's `--output-dir`.
 - Follow-ups: outside CHN, an alpha with Sharpe at or below -1.0 is retried
   with its sign flipped (in CHN, which is cost-dominated, flips are skipped
   and only windows of 60+ days are used). A near miss, Sharpe within 90% of
   the bar but failing fitness or turnover, is retried smoothed with
-  `ts_decay_linear(..., 5)` and `(..., 15)`.
+  `ts_decay_linear(..., 5)` and `(..., 15)`. In USA, EUR, GLB and ASI it is also
+  retried under `CROWDING` neutralization; `--no-crowding-retest` turns that
+  off. Resuming an older run adds these retests for its earlier near misses,
+  within `--max-simulations`.
 - Identifier-like fields (names, URLs, tickers) are skipped.
 - Nothing is ever submitted.
 

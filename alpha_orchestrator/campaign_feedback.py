@@ -180,8 +180,10 @@ def diagnose(
         )
     if checks & {"LOW_SUB_UNIVERSE_SHARPE"}:
         advice.append(
-            "works only in large names: try group_neutralize or group_rank "
-            "by industry/subindustry, or a liquidity-aware universe"
+            "leans on smaller, less liquid stocks: the Sharpe drops in the "
+            "more liquid sub-universe. Remove small-stock tilts (dividing by "
+            "cap, price or volume), improve coverage of liquid stocks, or "
+            "design the signal for a more liquid universe"
         )
     held = holdings(metrics)
     size = universe_size(universe)
